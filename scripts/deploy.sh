@@ -17,8 +17,20 @@ if [[ ! -f .env ]]; then
 	exit 1
 fi
 
+# ecosystem.config.cjs reads the proxy from the environment; take it from .env
+# unless the caller already exported it.
+for key in HEPHAESTUS_PROXY_URL HEPHAESTUS_NO_PROXY; do
+	if [[ -z "${!key:-}" ]]; then
+		value=$(sed -n "s/^${key}=//p" .env | tail -n 1)
+		value=${value%\"}; value=${value#\"}; value=${value%\'}; value=${value#\'}
+		if [[ -n "$value" ]]; then
+			export "$key=$value"
+		fi
+	fi
+done
+
 make deploy-build
-pm2 startOrRestart ecosystem.config.cjs
+pm2 startOrRestart ecosystem.config.cjs --update-env
 pm2 save
 
 pm2 jlist | node -e '
