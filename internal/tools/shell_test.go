@@ -259,6 +259,86 @@ func TestShellToolWorkingDirectoryAccess(t *testing.T) {
 	}
 }
 
+func TestShellForbiddenPolicy(t *testing.T) {
+	forbidden := []string{
+		"find /",
+		"find / -name '*.go'",
+		"find -L / -type f",
+		"find /* -maxdepth 2",
+		"fd config /",
+		"fdfind -H foo /",
+		"rg password /",
+		"grep -r foo /",
+		"grep -rn foo /*",
+		"grep --recursive foo /",
+		"ls -R /",
+		"ls -laR /",
+		"ls --recursive /",
+		"du /",
+		"du -sh /",
+		"du -sh /*",
+		"tree /",
+		"rm -rf /",
+		"rm -fr /*",
+		"rm --recursive --no-preserve-root /",
+		":(){ :|:& };:",
+		"cat /dev/zero",
+		"cat /dev/urandom",
+		"cat /dev/random",
+		"dd if=/dev/zero of=/dev/sda bs=1M",
+		"mkfs.ext4 /dev/sdb1",
+	}
+	for _, command := range forbidden {
+		if ok, reason := forbiddenCommand(command); !ok || reason == "" {
+			t.Errorf("expected %q to be forbidden", command)
+		}
+	}
+	allowed := []string{
+		"find /tmp -name foo",
+		"find . -name '*.go'",
+		"find /home/user/project -maxdepth 3",
+		"fd config /tmp",
+		"fd config .",
+		"rg password ./src",
+		"rg password /etc/nginx",
+		"grep -r foo /var/log",
+		"grep -r foo .",
+		"ls -r /",
+		"ls -la /",
+		"ls -R /tmp",
+		"ls -R ./src",
+		"du -sh /var/log",
+		"du -sh .",
+		"tree /tmp",
+		"rm -rf /tmp/build",
+		"head -c 32 /dev/urandom",
+		"dd if=/dev/zero of=/tmp/test.img bs=1M count=1",
+	}
+	for _, command := range allowed {
+		if ok, reason := forbiddenCommand(command); ok {
+			t.Errorf("expected %q to be allowed, got forbidden (%s)", command, reason)
+		}
+	}
+}
+
+func TestShellToolBlocksForbiddenCommandEvenWhenAutoApproved(t *testing.T) {
+	tool := NewShellTool(true, 5*time.Second)
+	defer tool.Close()
+
+	ctx := toolkit.WithWorkspace(context.Background(), t.TempDir())
+	ctx = toolkit.WithAutoApprove(ctx)
+
+	result := tool.Execute(ctx, map[string]any{
+		"command": "find / -name foo",
+	})
+	if !result.IsError {
+		t.Fatalf("expected forbidden command to return error, got %q", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "forbidden command") {
+		t.Fatalf("expected forbidden command error, got %q", result.ForLLM)
+	}
+}
+
 func TestShellDenyPolicy(t *testing.T) {
 	denied := []string{
 		"sudo apt install x",

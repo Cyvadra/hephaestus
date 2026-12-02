@@ -318,6 +318,10 @@ func (t *ShellTool) run(ctx context.Context, args map[string]any) *toolkit.ToolR
 		return toolkit.ErrorResult("shell: close requires session_id")
 	}
 
+	if forbidden, reason := forbiddenCommand(command); forbidden {
+		return toolkit.ErrorResult("shell: forbidden command: " + reason)
+	}
+
 	requiresConfirmation, _ := args["requires_confirmation"].(bool)
 	denied, _ := deniedCommand(command)
 	if (requiresConfirmation || denied) && !toolkit.AutoApproveFromContext(ctx) {
@@ -459,8 +463,11 @@ func (t *ShellTool) continueSession(ctx context.Context, sessionID string, args 
 	sig, _ := args["signal"].(string)
 
 	// Input to a paused shell or REPL is effectively a new command, so it
-	// gets the same deny-list and confirmation gate as `command`.
+	// gets the same forbidden-command, deny-list, and confirmation gate as `command`.
 	if input != "" {
+		if forbidden, reason := forbiddenCommand(input); forbidden {
+			return toolkit.ErrorResult("shell: forbidden command: " + reason)
+		}
 		requiresConfirmation, _ := args["requires_confirmation"].(bool)
 		denied, _ := deniedCommand(input)
 		if (requiresConfirmation || denied) && !toolkit.AutoApproveFromContext(ctx) {
