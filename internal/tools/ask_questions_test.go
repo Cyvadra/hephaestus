@@ -41,7 +41,7 @@ func TestAskQuestionsToolReturnsAnswers(t *testing.T) {
 func TestAskQuestionsToolRejectsInvisibleContext(t *testing.T) {
 	tool := NewAskQuestionsTool(interaction.NewManager())
 	result := tool.Execute(toolkit.WithSessionID(context.Background(), 7), map[string]any{"questions": []any{}})
-	if !result.IsError || !strings.Contains(result.ForLLM, "streaming Web") {
+	if !result.IsError || !strings.Contains(result.ForLLM, "interactive session") {
 		t.Fatalf("unexpected result: %+v", result)
 	}
 }

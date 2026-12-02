@@ -67,15 +67,17 @@ type Service struct {
 
 	mu       sync.Mutex
 	queues   map[string]chan channels.InboundMessage
-	pending  map[string]pendingApproval
+	pending  map[string]pendingInteraction
 	stopped  bool
 	workers  sync.WaitGroup
 	stopOnce sync.Once
 }
 
-type pendingApproval struct {
+type pendingInteraction struct {
+	kind      string
 	sessionID uint
 	requestID uint64
+	questions []interaction.Question
 }
 
 // New creates an external-channel runtime.
@@ -86,7 +88,7 @@ func New(db *gorm.DB, registries *registry.Store, sessions *session.Service, pip
 		commands: commands, projects: projects, interactions: interactions,
 		channels: configured, timeout: defaultApprovalTimeout,
 		textImageWait: defaultTextImageWait, imageTextWait: 30 * time.Second,
-		queues: map[string]chan channels.InboundMessage{}, pending: map[string]pendingApproval{},
+		queues: map[string]chan channels.InboundMessage{}, pending: map[string]pendingInteraction{},
 	}
 }
 
@@ -126,7 +128,7 @@ func (s *Service) Stop(ctx context.Context) error {
 			close(queue)
 			delete(s.queues, key)
 		}
-		s.pending = map[string]pendingApproval{}
+		s.pending = map[string]pendingInteraction{}
 		s.mu.Unlock()
 		s.workers.Wait()
 	})
@@ -141,6 +143,9 @@ func (s *Service) handleInbound(ctx context.Context, message channels.InboundMes
 	}
 	s.mu.Lock()
 	if isPriorityCommand(message.Content) {
+		if isStopCommand(message.Content) {
+			delete(s.pending, key)
+		}
 		s.mu.Unlock()
 		// /btw answers from committed context and writes nothing, so it runs
 		// off the inbound loop: a slow side answer must not delay /stop or the
@@ -154,11 +159,45 @@ func (s *Service) handleInbound(ctx context.Context, message channels.InboundMes
 		return
 	}
 	if pending, ok := s.pending[key]; ok {
+		if pending.kind == interaction.EventAskQuestions {
+			if strings.TrimSpace(message.Content) == "" {
+				s.mu.Unlock()
+				return
+			}
+			delete(s.pending, key)
+			s.mu.Unlock()
+			answers := parseQuestionAnswers(pending.questions, message.Content)
+			err := s.interactions.RespondQuestions(pending.sessionID, pending.requestID, answers)
+			if err == nil {
+				return
+			}
+			if errors.Is(err, interaction.ErrNoPending) || errors.Is(err, interaction.ErrRequestMismatch) {
+				// The question was already answered or cancelled elsewhere;
+				// this is an ordinary chat message, so queue it normally.
+				s.mu.Lock()
+				goto enqueue
+			}
+			// The reply did not form valid answers. The tool is still
+			// waiting, so keep routing replies to it and tell the user why.
+			s.mu.Lock()
+			if _, taken := s.pending[key]; !taken {
+				s.pending[key] = pending
+			}
+			s.mu.Unlock()
+			if external := s.findChannel(message.Channel); external != nil {
+				_ = external.Send(ctx, channels.OutboundMessage{
+					ChatID:  message.ChatID,
+					Content: "Could not use that answer (" + err.Error() + "). Please reply again.\n\n" + formatQuestionsPrompt(pending.questions),
+				})
+			}
+			return
+		}
 		delete(s.pending, key)
 		s.mu.Unlock()
 		_ = s.interactions.Respond(pending.sessionID, isApproval(message.Content))
 		return
 	}
+enqueue:
 	if s.stopped {
 		s.mu.Unlock()
 		return
@@ -338,8 +377,11 @@ func (s *Service) process(ctx context.Context, message channels.InboundMessage) 
 	var editParentLeafID *uint
 	if command.IsCommand(text) {
 		commandCtx := interaction.WithReporter(ctx, func(event interaction.Event) {
-			if event.Type == interaction.EventAskPermission {
+			switch event.Type {
+			case interaction.EventAskPermission:
 				s.beginApproval(ctx, external, message, event.Request)
+			case interaction.EventAskQuestions:
+				s.beginQuestions(ctx, external, message, event.Request)
 			}
 		})
 		result, executeErr := s.commands.ExecuteResultContext(commandCtx, sessionID, text)
@@ -377,12 +419,19 @@ func (s *Service) process(ctx context.Context, message channels.InboundMessage) 
 		return
 	}
 	done := make(chan struct{})
+	key := bindingKey(message.Channel, message.ChatID)
 	_, err = s.chatRuns.Start(sessionID, sessionRow.ProjectID, store.ChatRunMessage, map[string]any{"text": text, "channel": message.Channel}, func(turnCtx context.Context, onDelta func(chat.StreamEvent)) (*chatrun.Result, error) {
 		defer close(done)
+		defer s.clearPending(key, sessionID)
 		turnOptions := channelTurnOptions(sessionRow.ActiveLeafMessageID, message.Attachments, func(event chat.StreamEvent) {
 			onDelta(event)
-			if event.Type == interaction.EventAskPermission && event.Interaction != nil {
-				s.beginApproval(ctx, external, message, *event.Interaction)
+			if event.Interaction != nil {
+				switch event.Type {
+				case interaction.EventAskPermission:
+					s.beginApproval(ctx, external, message, *event.Interaction)
+				case interaction.EventAskQuestions:
+					s.beginQuestions(ctx, external, message, *event.Interaction)
+				}
 			}
 			// Reasoning, deltas and tool events intentionally become "_" at the
 			// external-channel boundary and are not sent.
@@ -423,10 +472,8 @@ func formatReplayedMessage(message command.ReplayedMessage) string {
 	return message.Content
 }
 
-var channelDisabledTools = []string{"ask_questions"}
-
 func channelTurnOptions(expectedLeaf *uint, attachments []channels.Attachment, onDelta func(chat.StreamEvent)) chat.TurnOptions {
-	options := chat.TurnOptions{ExpectedLeaf: expectedLeaf, OnDelta: onDelta, DisabledTools: channelDisabledTools}
+	options := chat.TurnOptions{ExpectedLeaf: expectedLeaf, OnDelta: onDelta}
 	for _, attachment := range attachments {
 		attachment.MIME = normalizedMIME(attachment.MIME, attachment.Name)
 		kind := store.MessageAttachmentUserUpload
@@ -525,7 +572,11 @@ func copyFile(sourcePath, targetPath string) error {
 func (s *Service) beginApproval(ctx context.Context, external channels.Channel, message channels.InboundMessage, request interaction.Request) {
 	key := bindingKey(message.Channel, message.ChatID)
 	s.mu.Lock()
-	s.pending[key] = pendingApproval{sessionID: request.SessionID, requestID: request.ID}
+	s.pending[key] = pendingInteraction{
+		kind:      interaction.EventAskPermission,
+		sessionID: request.SessionID,
+		requestID: request.ID,
+	}
 	s.mu.Unlock()
 	prompt := request.Title
 	if request.Details != "" {
@@ -545,6 +596,28 @@ func (s *Service) beginApproval(ctx context.Context, external channels.Channel, 
 			_ = s.interactions.Respond(request.SessionID, true)
 		}
 	})
+}
+
+func (s *Service) beginQuestions(ctx context.Context, external channels.Channel, message channels.InboundMessage, request interaction.Request) {
+	key := bindingKey(message.Channel, message.ChatID)
+	s.mu.Lock()
+	s.pending[key] = pendingInteraction{
+		kind:      interaction.EventAskQuestions,
+		sessionID: request.SessionID,
+		requestID: request.ID,
+		questions: request.Questions,
+	}
+	s.mu.Unlock()
+	prompt := formatQuestionsPrompt(request.Questions)
+	_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: prompt})
+}
+
+func (s *Service) clearPending(key string, sessionID uint) {
+	s.mu.Lock()
+	if pending, ok := s.pending[key]; ok && pending.sessionID == sessionID {
+		delete(s.pending, key)
+	}
+	s.mu.Unlock()
 }
 
 func (s *Service) boundSession(channelName, chatID string) (uint, error) {
@@ -663,8 +736,11 @@ func (s *Service) processAutomaticApproval(ctx context.Context, message channels
 		return
 	}
 	if enabled {
+		key := bindingKey(message.Channel, message.ChatID)
 		s.mu.Lock()
-		delete(s.pending, bindingKey(message.Channel, message.ChatID))
+		if pending, ok := s.pending[key]; ok && pending.kind == interaction.EventAskPermission {
+			delete(s.pending, key)
+		}
 		s.mu.Unlock()
 		err = s.interactions.EnableAutoApprove(sessionID)
 	} else {

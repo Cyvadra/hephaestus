@@ -59,7 +59,7 @@ func (t *AskQuestionsTool) Execute(ctx context.Context, args map[string]any) *to
 		return toolkit.ErrorResult("ask_questions: requires a streaming session")
 	}
 	if !interaction.HasReporter(ctx) {
-		return toolkit.ErrorResult("ask_questions: requires the streaming Web chat endpoint")
+		return toolkit.ErrorResult("ask_questions: requires an interactive session")
 	}
 	questions, err := decodeQuestions(args["questions"])
 	if err != nil {
