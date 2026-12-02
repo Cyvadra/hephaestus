@@ -56,6 +56,18 @@ func (b sshShellBackend) command(ctx context.Context, command, dir string) (*exe
 	return exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "--", b.destination, wrapper), nil
 }
 
+func (b sshShellBackend) interactiveCommand(ctx context.Context, command, dir string) (*exec.Cmd, error) {
+	projectRoot, err := b.projectRoot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// No ptyHupGuard here: the SIGHUP the remote sshd sends when the
+	// connection drops is the only reliable way to end the remote command
+	// after the local ssh client is killed.
+	wrapper := "export " + strings.Join(ptyEnvOverrides, " ") + "; " + b.wrapper(command, dir, projectRoot)
+	return exec.Command("ssh", "-tt", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "--", b.destination, wrapper), nil
+}
+
 func (b sshShellBackend) projectRoot(ctx context.Context) (string, error) {
 	workspace, ok := toolkit.WorkspaceFromContext(ctx)
 	if !ok {

@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -34,6 +35,19 @@ func (localShellBackend) command(ctx context.Context, command, dir string) (*exe
 	}
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	cmd.Dir = dir
+	return cmd, nil
+}
+
+func (localShellBackend) interactiveCommand(_ context.Context, command, dir string) (*exec.Cmd, error) {
+	if runtime.GOOS == "windows" {
+		return nil, errPTYUnsupported
+	}
+	// Ignore SIGHUP so background jobs (`server &`) survive the PTY closing
+	// when the command returns; the ignored disposition is inherited by
+	// children. Sessions are stopped with SIGINT/SIGKILL, not SIGHUP.
+	cmd := exec.Command("sh", "-c", ptyHupGuard+command)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), ptyEnvOverrides...)
 	return cmd, nil
 }
 

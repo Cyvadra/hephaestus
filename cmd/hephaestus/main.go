@@ -179,6 +179,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("shell: %v", err)
 	}
+	defer shellTool.Close()
 	shellTool.SetInteractionManager(interactions)
 	toolReg.Register(shellTool)
 	toolReg.Register(tools.NewSendFileTool(cfg.ShellBackend == "local" || cfg.ShellBackend == ""))

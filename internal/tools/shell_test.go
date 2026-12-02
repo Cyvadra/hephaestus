@@ -297,17 +297,28 @@ func TestShellToolSchemaExposesOptionalConfirmation(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected schema properties, got %+v", parameters)
 	}
-	if want := map[string]bool{"command": true, "requires_confirmation": true, "working_directory": true, "timeout_seconds": true}; !reflect.DeepEqual(propertyNames(properties), want) {
+	want := map[string]bool{
+		"command":               true,
+		"session_id":            true,
+		"input":                 true,
+		"signal":                true,
+		"close":                 true,
+		"wait_seconds":          true,
+		"requires_confirmation": true,
+		"working_directory":     true,
+		"timeout_seconds":       true,
+	}
+	if !reflect.DeepEqual(propertyNames(properties), want) {
 		t.Fatalf("schema properties = %v, want %v", propertyNames(properties), want)
 	}
 	confirmation, ok := properties["requires_confirmation"].(map[string]any)
 	if !ok || confirmation["type"] != "boolean" {
 		t.Fatalf("requires_confirmation schema = %+v, want boolean", properties["requires_confirmation"])
 	}
-	if required, ok := parameters["required"].([]string); !ok || !reflect.DeepEqual(required, []string{"command"}) {
-		t.Fatalf("required = %#v, want command only", parameters["required"])
+	if _, hasRequired := parameters["required"]; hasRequired {
+		t.Fatalf("expected no top-level required fields (command and session_id are mutually exclusive), got %#v", parameters["required"])
 	}
-	for _, removed := range []string{"action", "session_id", "data", "background", "pty", "keys"} {
+	for _, removed := range []string{"action", "data", "background", "pty", "keys"} {
 		if _, ok := properties[removed]; ok {
 			t.Errorf("did not expect legacy %q parameter", removed)
 		}

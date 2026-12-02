@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,22 +24,51 @@ const (
 )
 
 type streamingOutputWriter struct {
-	ctx       context.Context
-	mu        sync.Mutex
-	retained  []byte
-	truncated bool
+	ctx        context.Context
+	mu         sync.Mutex
+	retained   []byte
+	readOffset int
+	truncated  bool
+	// droppedUnread is set when overflow discarded output DrainDelta had not
+	// returned yet, so the next delta can say so.
+	droppedUnread bool
+}
+
+func (w *streamingOutputWriter) SetContext(ctx context.Context) {
+	w.mu.Lock()
+	w.ctx = ctx
+	w.mu.Unlock()
+}
+
+func (w *streamingOutputWriter) ClearContext() {
+	w.mu.Lock()
+	w.ctx = nil
+	w.mu.Unlock()
 }
 
 func (w *streamingOutputWriter) Write(chunk []byte) (int, error) {
 	w.mu.Lock()
+	ctx := w.ctx
 	if len(chunk) >= maxRetainedOutput {
+		if w.readOffset < len(w.retained) || len(chunk) > maxRetainedOutput {
+			w.droppedUnread = true
+		}
 		w.retained = append(w.retained[:0], chunk[len(chunk)-maxRetainedOutput:]...)
+		w.readOffset = 0
 		w.truncated = true
 	} else {
 		overflow := len(w.retained) + len(chunk) - maxRetainedOutput
 		if overflow > 0 {
 			copy(w.retained, w.retained[overflow:])
 			w.retained = w.retained[:len(w.retained)-overflow]
+			if w.readOffset > overflow {
+				w.readOffset -= overflow
+			} else {
+				if w.readOffset < overflow {
+					w.droppedUnread = true
+				}
+				w.readOffset = 0
+			}
 			w.truncated = true
 		}
 		w.retained = append(w.retained, chunk...)
@@ -46,7 +76,9 @@ func (w *streamingOutputWriter) Write(chunk []byte) (int, error) {
 	w.mu.Unlock()
 	// Reported outside the lock: the caller may be a slow SSE consumer, and
 	// this must not back-pressure into the command's stdout/stderr drain.
-	toolkit.ReportOutput(w.ctx, string(chunk))
+	if ctx != nil {
+		toolkit.ReportOutput(ctx, string(chunk))
+	}
 	return len(chunk), nil
 }
 
@@ -58,6 +90,23 @@ func (w *streamingOutputWriter) String() string {
 		return "[earlier output omitted]\n" + output
 	}
 	return output
+}
+
+// DrainDelta returns the normalized output written since the previous
+// DrainDelta call and advances the read offset.
+func (w *streamingOutputWriter) DrainDelta() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.readOffset >= len(w.retained) {
+		return ""
+	}
+	delta := normalizeCarriageReturns(string(w.retained[w.readOffset:]))
+	w.readOffset = len(w.retained)
+	if w.droppedUnread {
+		w.droppedUnread = false
+		delta = "[earlier output omitted]\n" + delta
+	}
+	return delta
 }
 
 // normalizeCarriageReturns removes transient progress text overwritten by a
@@ -97,6 +146,7 @@ type ShellTool struct {
 	timeout      time.Duration
 	backend      shellBackend
 	interactions *interaction.Manager
+	sessions     *shellSessionManager
 }
 
 // ShellConfig selects the host on which commands run. The tool's public
@@ -112,6 +162,7 @@ type ShellConfig struct {
 
 type shellBackend interface {
 	command(context.Context, string, string) (*exec.Cmd, error)
+	interactiveCommand(context.Context, string, string) (*exec.Cmd, error)
 	workingDirectory(context.Context, string) (string, error)
 	hostInfo() string
 }
@@ -154,7 +205,20 @@ func NewShellToolWithConfig(config ShellConfig) (*ShellTool, error) {
 	default:
 		return nil, fmt.Errorf("shell: unsupported backend %q", config.Backend)
 	}
-	return &ShellTool{enabled: config.Enabled, timeout: timeout, backend: backend}, nil
+	return &ShellTool{
+		enabled:  config.Enabled,
+		timeout:  timeout,
+		backend:  backend,
+		sessions: newShellSessionManager(),
+	}, nil
+}
+
+// Close terminates any active interactive shell sessions and stops the idle
+// session reaper.
+func (t *ShellTool) Close() {
+	if t.sessions != nil {
+		t.sessions.CloseAll()
+	}
 }
 
 // SetInteractionManager enables user confirmation requested by the model or
@@ -180,11 +244,37 @@ func (ShellTool) Name() string       { return "shell" }
 func (t *ShellTool) Available() bool { return t.enabled }
 func (ShellTool) Audited() bool      { return true }
 func (ShellTool) Description() string {
-	return "Runs one shell command on the configured execution host in the current Project and returns stdout and stderr. For code development and multi-step operational work, prefer a spawn or fork subagent when available so the main conversation remains focused; use shell directly only for simple inspection, when delegation is unavailable, or when direct main-context action is explicitly necessary. Never run low-value expansive filesystem scans such as `find /`; limit searches to relevant directories and use targeted commands. When essential data, scope, requirements, or access details are missing, ask the user for clarification rather than guessing or scanning broadly. Request user confirmation for commands that may be destructive, elevate privileges, change system state, or execute untrusted external code."
+	return "Runs one shell command on the configured execution host in the current Project and returns stdout and stderr. If a command waits for interactive CLI input (such as a prompt, confirmation, password, or REPL), the tool pauses and returns a session_id so you can send input, control signals, or close the session on subsequent calls. For code development and multi-step operational work, prefer a spawn or fork subagent when available so the main conversation remains focused; use shell directly only for simple inspection, when delegation is unavailable, or when direct main-context action is explicitly necessary. Never run low-value expansive filesystem scans such as `find /`; limit searches to relevant directories and use targeted commands. When essential data, scope, requirements, or access details are missing, ask the user for clarification rather than guessing or scanning broadly. Request user confirmation for commands that may be destructive, elevate privileges, change system state, or execute untrusted external code."
 }
 func (ShellTool) Parameters() map[string]any {
 	return map[string]any{"type": "object", "properties": map[string]any{
-		"command": map[string]any{"type": "string", "description": "A complete shell command to run."},
+		"command": map[string]any{
+			"type":        "string",
+			"description": "A complete shell command to run. Required when session_id is omitted; mutually exclusive with session_id.",
+		},
+		"session_id": map[string]any{
+			"type":        "string",
+			"description": "Active interactive session ID returned by a previous shell call. Mutually exclusive with command.",
+		},
+		"input": map[string]any{
+			"type":        "string",
+			"description": "Text to write to an active interactive session's stdin (include \\n to press Enter). Requires session_id.",
+		},
+		"signal": map[string]any{
+			"type":        "string",
+			"enum":        []string{"SIGINT", "EOF", "SIGTERM", "SIGKILL"},
+			"description": "Control signal to send to an active interactive session. Requires session_id.",
+		},
+		"close": map[string]any{
+			"type":        "boolean",
+			"description": "Terminate and clean up an active interactive session immediately. Requires session_id.",
+		},
+		"wait_seconds": map[string]any{
+			"type":        "integer",
+			"minimum":     1,
+			"maximum":     300,
+			"description": "Maximum seconds to wait for output or exit when continuing an interactive session (default 10).",
+		},
 		"requires_confirmation": map[string]any{
 			"type":        "boolean",
 			"description": "Whether the command should require explicit user approval before execution. Set true for potentially destructive operations, privilege elevation, system-state changes, or execution of untrusted external code. Defaults to false; server safety rules may still require approval.",
@@ -194,7 +284,7 @@ func (ShellTool) Parameters() map[string]any {
 			"description": "Execution directory. Defaults to the bound Project; shared temporary paths are also allowed.",
 		},
 		"timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 300},
-	}, "required": []string{"command"}}
+	}}
 }
 func (t *ShellTool) Execute(ctx context.Context, args map[string]any) *toolkit.ToolResult {
 	if !t.enabled {
@@ -205,9 +295,29 @@ func (t *ShellTool) Execute(ctx context.Context, args map[string]any) *toolkit.T
 
 func (t *ShellTool) run(ctx context.Context, args map[string]any) *toolkit.ToolResult {
 	command, _ := args["command"].(string)
-	if strings.TrimSpace(command) == "" {
-		return toolkit.ErrorResult("shell: command is required")
+	sessionID, _ := args["session_id"].(string)
+	hasCommand := strings.TrimSpace(command) != ""
+	hasSessionID := strings.TrimSpace(sessionID) != ""
+
+	if hasCommand && hasSessionID {
+		return toolkit.ErrorResult("shell: command and session_id are mutually exclusive")
 	}
+	if !hasCommand && !hasSessionID {
+		return toolkit.ErrorResult("shell: command or session_id is required")
+	}
+	if hasSessionID {
+		return t.continueSession(ctx, strings.TrimSpace(sessionID), args)
+	}
+	if input, _ := args["input"].(string); input != "" {
+		return toolkit.ErrorResult("shell: input requires session_id")
+	}
+	if signal, _ := args["signal"].(string); signal != "" {
+		return toolkit.ErrorResult("shell: signal requires session_id")
+	}
+	if closeFlag, _ := args["close"].(bool); closeFlag {
+		return toolkit.ErrorResult("shell: close requires session_id")
+	}
+
 	requiresConfirmation, _ := args["requires_confirmation"].(bool)
 	denied, _ := deniedCommand(command)
 	if (requiresConfirmation || denied) && !toolkit.AutoApproveFromContext(ctx) {
@@ -234,6 +344,231 @@ func (t *ShellTool) run(ctx context.Context, args map[string]any) *toolkit.ToolR
 			timeout = time.Duration(value) * time.Second
 		}
 	}
+
+	cmd, err := t.backend.interactiveCommand(ctx, command, resolvedWorkingDir)
+	if err != nil {
+		if errors.Is(err, errPTYUnsupported) {
+			return t.runNonInteractive(ctx, command, resolvedWorkingDir, timeout)
+		}
+		return toolkit.ErrorResult("shell: " + err.Error())
+	}
+	ptmx, err := startPTY(cmd)
+	if err != nil {
+		// Any PTY failure (unsupported platform, no devpts in a container,
+		// exhausted pty limit) falls back to a plain pipe-based run. A real
+		// exec failure resurfaces there with its own error.
+		return t.runNonInteractive(ctx, command, resolvedWorkingDir, timeout)
+	}
+	ownerSessionID, _ := toolkit.SessionIDFromContext(ctx)
+	_, isRemote := t.backend.(sshShellBackend)
+	sess := newInteractiveSession(ctx, cmd, ptmx, command, ownerSessionID, isRemote)
+	return t.waitForInitialTurn(ctx, sess, timeout)
+}
+
+func (t *ShellTool) waitForInitialTurn(ctx context.Context, sess *interactiveSession, timeout time.Duration) *toolkit.ToolResult {
+	if interrupter, ok := toolkit.InterrupterFromContext(ctx); ok && !sess.isRemote && sess.cmd.Process != nil {
+		process := sess.cmd.Process
+		detach := interrupter.Attach(process.Pid, sess.command, func(sig os.Signal) error {
+			return signalProcessGroup(process, sig)
+		})
+		defer detach()
+	}
+
+	timeoutTimer := time.NewTimer(timeout)
+	defer timeoutTimer.Stop()
+	ticker := time.NewTicker(ptyPollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-sess.doneCh:
+			sess.waitReaderDrain()
+			out := sess.output.String()
+			if sess.exitErr != nil {
+				return toolkit.ErrorResult(fmt.Sprintf("shell: %v\n%s", sess.exitErr, out))
+			}
+			return toolkit.SilentResult(out)
+
+		case <-ctx.Done():
+			sess.terminate(interruptGracePeriod)
+			out := sess.output.String()
+			// exitErr is only safe to read once doneCh is closed; terminate
+			// can give up waiting before the process has been reaped.
+			if sess.isDone() && sess.exitErr != nil {
+				return toolkit.ErrorResult(fmt.Sprintf("shell: %v\n%s", sess.exitErr, out))
+			}
+			return toolkit.ErrorResult(fmt.Sprintf("shell: %v\n%s", ctx.Err(), out))
+
+		case <-timeoutTimer.C:
+			sess.terminate(interruptGracePeriod)
+			return toolkit.ErrorResult(fmt.Sprintf("shell: command timed out after %s\n%s", timeout, sess.output.String()))
+
+		case <-sess.notifyCh:
+			// New output arrived; keep waiting until it settles.
+
+		case now := <-ticker.C:
+			if sess.shouldPauseForInput(now) {
+				if t.sessions == nil {
+					sess.terminate(500 * time.Millisecond)
+					return toolkit.ErrorResult("shell: interactive sessions are not configured")
+				}
+				if err := t.sessions.Add(sess); err != nil {
+					sess.terminate(500 * time.Millisecond)
+					return toolkit.ErrorResult("shell: " + err.Error())
+				}
+				// Keep the command's original deadline in force until the
+				// model actually answers the prompt; a mis-detected pause of a
+				// long-running job must not silently lose its timeout.
+				sess.setDeadline(time.Now().Add(timeout - time.Since(sess.startedAt)))
+				sess.output.ClearContext()
+				delta := sess.output.DrainDelta()
+				return toolkit.SilentResult(formatInteractivePause(sess.id, delta))
+			}
+		}
+	}
+}
+
+func (t *ShellTool) continueSession(ctx context.Context, sessionID string, args map[string]any) *toolkit.ToolResult {
+	if t.sessions == nil {
+		return toolkit.ErrorResult(fmt.Sprintf("shell: interactive session %q not found or already closed", sessionID))
+	}
+	ownerSessionID, _ := toolkit.SessionIDFromContext(ctx)
+	sess, err := t.sessions.Get(sessionID, ownerSessionID)
+	if err != nil {
+		return toolkit.ErrorResult("shell: " + err.Error())
+	}
+
+	sess.output.SetContext(ctx)
+	defer sess.output.ClearContext()
+
+	if interrupter, ok := toolkit.InterrupterFromContext(ctx); ok && !sess.isRemote && sess.cmd.Process != nil {
+		process := sess.cmd.Process
+		detach := interrupter.Attach(process.Pid, sess.command, func(sig os.Signal) error {
+			return signalProcessGroup(process, sig)
+		})
+		defer detach()
+	}
+
+	if closeFlag, _ := args["close"].(bool); closeFlag {
+		sess.terminate(500 * time.Millisecond)
+		t.sessions.Delete(sessionID)
+		return toolkit.SilentResult(sess.output.DrainDelta())
+	}
+
+	input, _ := args["input"].(string)
+	sig, _ := args["signal"].(string)
+
+	// Input to a paused shell or REPL is effectively a new command, so it
+	// gets the same deny-list and confirmation gate as `command`.
+	if input != "" {
+		requiresConfirmation, _ := args["requires_confirmation"].(bool)
+		denied, _ := deniedCommand(input)
+		if (requiresConfirmation || denied) && !toolkit.AutoApproveFromContext(ctx) {
+			if t.interactions == nil {
+				return toolkit.ErrorResult("shell: input requires interactive approval, but interactions are not configured")
+			}
+			if err := t.requestPermission(ctx, input); err != nil {
+				return toolkit.ErrorResult("shell: " + err.Error())
+			}
+		}
+	}
+
+	sess.touch()
+	if deadline, ok := sess.getDeadline(); ok && input == "" && !time.Now().Before(deadline) {
+		sess.terminate(interruptGracePeriod)
+		t.sessions.Delete(sessionID)
+		return toolkit.ErrorResult(fmt.Sprintf("shell: command timed out\n%s", sess.output.DrainDelta()))
+	}
+
+	// Discard notifications for output that arrived before this turn, so only
+	// the program's response to this input counts as new output.
+	select {
+	case <-sess.notifyCh:
+	default:
+	}
+	turnStart := time.Now()
+
+	// If the process already exited, skip input and signals and fall through
+	// to the doneCh branch so the model still gets the final output and
+	// exit status.
+	exited := sess.isDone()
+	if input != "" && !exited {
+		// Answering the prompt confirms the session is genuinely
+		// interactive; from here the idle timeout and max lifetime govern it.
+		sess.clearDeadline()
+		if err := sess.writeInput(input); err != nil {
+			sess.terminate(500 * time.Millisecond)
+			t.sessions.Delete(sessionID)
+			return toolkit.ErrorResult("shell: " + err.Error())
+		}
+	}
+	if sig != "" && !exited {
+		if err := sess.sendSignal(sig); err != nil {
+			return toolkit.ErrorResult("shell: " + err.Error())
+		}
+	}
+
+	waitDuration := defaultContinueWait
+	if value, ok := args["wait_seconds"].(float64); ok && value >= 1 && value <= 300 {
+		waitDuration = time.Duration(value) * time.Second
+	}
+	if deadline, ok := sess.getDeadline(); ok {
+		if remaining := time.Until(deadline); remaining < waitDuration {
+			waitDuration = remaining
+		}
+	}
+
+	waitTimer := time.NewTimer(waitDuration)
+	defer waitTimer.Stop()
+	ticker := time.NewTicker(ptyPollInterval)
+	defer ticker.Stop()
+
+	gotNewOutput := false
+	for {
+		select {
+		case <-sess.doneCh:
+			sess.waitReaderDrain()
+			t.sessions.Delete(sessionID)
+			delta := sess.output.DrainDelta()
+			if sess.exitErr != nil {
+				return toolkit.ErrorResult(fmt.Sprintf("shell: %v\n%s", sess.exitErr, delta))
+			}
+			return toolkit.SilentResult(delta)
+
+		case <-ctx.Done():
+			return toolkit.ErrorResult(fmt.Sprintf("shell: %v\n%s", ctx.Err(), sess.output.DrainDelta()))
+
+		case <-waitTimer.C:
+			if deadline, ok := sess.getDeadline(); ok && !time.Now().Before(deadline) {
+				sess.terminate(interruptGracePeriod)
+				t.sessions.Delete(sessionID)
+				return toolkit.ErrorResult(fmt.Sprintf("shell: command timed out\n%s", sess.output.DrainDelta()))
+			}
+			return toolkit.SilentResult(formatInteractivePause(sess.id, sess.output.DrainDelta()))
+
+		case <-sess.notifyCh:
+			gotNewOutput = true
+
+		case now := <-ticker.C:
+			sess.mu.Lock()
+			lastOutputAt := sess.lastOutputAt
+			sess.mu.Unlock()
+			silence := now.Sub(lastOutputAt)
+			// Return early only when the process looks like it is waiting for
+			// input again; a busy process that has gone quiet (including one
+			// whose only new output is the echoed input) runs until
+			// wait_seconds elapses or it exits.
+			if gotNewOutput && lastOutputAt.After(turnStart) && silence >= ptyContinueSettle && sess.shouldPauseForInput(now) {
+				return toolkit.SilentResult(formatInteractivePause(sess.id, sess.output.DrainDelta()))
+			}
+			if !gotNewOutput && now.Sub(turnStart) >= ptyContinueIdleSettle && sess.shouldPauseForInput(now) {
+				return toolkit.SilentResult(formatInteractivePause(sess.id, sess.output.DrainDelta()))
+			}
+		}
+	}
+}
+
+func (t *ShellTool) runNonInteractive(ctx context.Context, command, resolvedWorkingDir string, timeout time.Duration) *toolkit.ToolResult {
 	execCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd, err := t.backend.command(execCtx, command, resolvedWorkingDir)
