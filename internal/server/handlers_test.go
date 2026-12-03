@@ -200,9 +200,9 @@ func TestPrepareMessageRunFromRequestExecutesSlashCommand(t *testing.T) {
 	context.Request = httptest.NewRequest(http.MethodPost, "/", nil)
 	context.Params = gin.Params{{Key: "id", Value: "7"}}
 
-	_, _, _, execute, _ := server.prepareMessageRunFromRequest(context, "/ping", sendMessageRequest{})
-	if execute != nil {
-		t.Fatal("slash command should not create a chat run executor")
+	_, _, _, prepared, _ := server.prepareMessageRunFromRequest(context, "/ping", sendMessageRequest{})
+	if prepared {
+		t.Fatal("slash command should handle the response without preparing a chat run")
 	}
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"command_response":"pong"`) {
 		t.Fatalf("unexpected command response: status %d body %s", recorder.Code, recorder.Body.String())
