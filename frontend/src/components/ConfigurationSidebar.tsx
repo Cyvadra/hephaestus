@@ -120,5 +120,6 @@ function renderDescriptor(t: ReturnType<typeof useTranslation>['t'], descriptor:
   const values = descriptor.values?.identity === '__not_configured__'
     ? { ...descriptor.values, identity: t('configuration.summary.notConfigured') }
     : descriptor.values
-  return descriptor.key == null ? '' : t(descriptor.key, values)
+  if (descriptor.key == null) return ''
+  return values == null ? t(descriptor.key) : t(descriptor.key, values)
 }
