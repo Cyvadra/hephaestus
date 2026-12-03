@@ -2,12 +2,10 @@ package tools
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -390,56 +388,12 @@ func TestShellToolSilentStdinReadPauses(t *testing.T) {
 
 	ctx := toolkit.WithSessionID(toolkit.WithWorkspace(context.Background(), t.TempDir()), 77)
 	start := time.Now()
-	// Snapshot /proc while cat is still alive: the timeout kills it, which
-	// would leave nothing to inspect after a failure.
-	snapshot := make(chan string, 1)
-	time.AfterFunc(4*time.Second, func() { snapshot <- procDiagnostics("cat") })
 	res := tool.Execute(ctx, map[string]any{"command": "cat"})
 	if res.IsError {
-		diag := "no snapshot taken"
-		select {
-		case diag = <-snapshot:
-		default:
-		}
-		t.Fatalf("expected pause, got error: %s\n%s", res.ForLLM, diag)
+		t.Fatalf("expected pause, got error: %s", res.ForLLM)
 	}
 	extractInteractiveSessionID(t, res.ForLLM)
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Fatalf("pause took %s; stdin read was not detected promptly", elapsed)
 	}
-}
-
-// procDiagnostics describes how the Linux stdin-read detector sees processes
-// named comm, so a CI-only failure is debuggable from its log.
-func procDiagnostics(comm string) string {
-	var b strings.Builder
-	entries, _ := os.ReadDir("/proc")
-	for _, entry := range entries {
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil {
-			continue
-		}
-		base := "/proc/" + entry.Name()
-		name, _ := os.ReadFile(base + "/comm")
-		if strings.TrimSpace(string(name)) != comm {
-			continue
-		}
-		read := func(file string) string {
-			data, err := os.ReadFile(base + "/" + file)
-			if err != nil {
-				return "ERR " + err.Error()
-			}
-			return strings.TrimSpace(string(data))
-		}
-		fd0, err := os.Readlink(base + "/fd/0")
-		if err != nil {
-			fd0 = "ERR " + err.Error()
-		}
-		fmt.Fprintf(&b, "pid %d pgrp %d\n  stat: %s\n  syscall: %s\n  wchan: %s\n  fd0: %s\n",
-			pid, processGroupOf(pid), read("stat"), read("syscall"), read("wchan"), fd0)
-	}
-	if b.Len() == 0 {
-		return "no process named " + comm + " found in /proc"
-	}
-	return b.String()
 }
