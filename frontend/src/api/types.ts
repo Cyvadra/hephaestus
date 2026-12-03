@@ -125,6 +125,7 @@ export interface ChatRun {
   project_id: number
   kind: ChatRunKind
   status: ChatRunStatus
+  input_message_id?: number
   final_message_id?: number
   error?: string
   started_at?: string

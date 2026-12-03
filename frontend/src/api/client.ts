@@ -113,8 +113,16 @@ export const getSubagentRun = (runId: number, signal?: AbortSignal) =>
 export const cancelSubagentRun = (runId: number) =>
   fetchJSON<{ status: string }>(`${BASE}/subagent-runs/${runId}/cancel`, { method: 'POST' })
 
-export const getActiveChatRun = (sessionId: number) =>
-  fetchJSON<ChatRun>(`${BASE}/sessions/${sessionId}/chat-run`)
+export const getActiveChatRun = async (sessionId: number, signal?: AbortSignal): Promise<ChatRun | null> => {
+  const res = await authFetch(`${BASE}/sessions/${sessionId}/chat-run`, { signal })
+  // Only this endpoint's explicit absence response is an idle session.
+  if (res.status === 404) {
+    const body = await res.clone().json().catch(() => null)
+    if (body?.error === 'no active chat run') return null
+  }
+  await ensureOk(res)
+  return res.json() as Promise<ChatRun>
+}
 
 export const getSteering = async (sessionId: number): Promise<SteeringResponse | null> => {
   const res = await authFetch(`${BASE}/sessions/${sessionId}/chat-run/steering`)
@@ -160,6 +168,9 @@ export const startChatRunWithFiles = (sessionId: number, text: string, files: Fi
   files.forEach(file => form.append('files', file))
   return fetchJSON<ChatRun>(`${BASE}/sessions/${sessionId}/chat-runs`, { method: 'POST', body: form })
 }
+
+export const cancelChatRun = (runId: number) =>
+  fetchJSON<{ status: string }>(`${BASE}/chat-runs/${runId}/cancel`, { method: 'POST' })
 
 export const cancelActiveChatRun = (sessionId: number) =>
   fetchJSON<{ status: string }>(`${BASE}/sessions/${sessionId}/chat-runs/cancel`, { method: 'POST' })

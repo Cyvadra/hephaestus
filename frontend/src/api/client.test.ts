@@ -1,11 +1,27 @@
 import { describe, expect, it, vi } from 'vitest'
-import { cancelSteering, getSteering, putSteering, respondToQuestions } from './client'
+import { getActiveChatRun, cancelSteering, getSteering, putSteering, respondToQuestions } from './client'
 
 vi.mock('./auth', () => ({
   authFetch: vi.fn(),
 }))
 
 import { authFetch } from './auth'
+
+describe('active run discovery', () => {
+  it('maps only explicit no-active-run responses to null and forwards cancellation', async () => {
+    const signal = new AbortController().signal
+    vi.mocked(authFetch).mockResolvedValue(new Response(JSON.stringify({ error: 'no active chat run' }), { status: 404 }))
+    await expect(getActiveChatRun(7, signal)).resolves.toBeNull()
+    expect(authFetch).toHaveBeenLastCalledWith('/api/v1/sessions/7/chat-run', { signal })
+  })
+
+  it('does not swallow server or unrelated not-found errors', async () => {
+    for (const status of [404, 500]) {
+      vi.mocked(authFetch).mockResolvedValue(new Response(JSON.stringify({ error: 'session unavailable' }), { status }))
+      await expect(getActiveChatRun(7)).rejects.toThrow('session unavailable')
+    }
+  })
+})
 
 describe('respondToQuestions', () => {
   it('accepts an empty successful response', async () => {
