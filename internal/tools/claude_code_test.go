@@ -43,7 +43,7 @@ func (f *fakeClaudeCode) Fork(uint, string, string, string, string) (string, err
 	return "new", nil
 }
 
-func claudeCodeToolByName(t *testing.T, svc claudeCodeService, cfg ClaudeCodeConfig, name string) toolkit.Tool {
+func claudeCodeToolByName(t *testing.T, svc ClaudeCodeService, cfg ClaudeCodeConfig, name string) toolkit.Tool {
 	t.Helper()
 	for _, tool := range NewClaudeCodeTools(svc, cfg) {
 		if tool.Name() == name {
@@ -164,4 +164,20 @@ func TestClaudeCodeToolsAreAudited(t *testing.T) {
 
 func writeTestFile(path string) error {
 	return os.WriteFile(path, []byte("x"), 0o600)
+}
+
+func TestClaudeCodeToolsUnavailableUntilEnabled(t *testing.T) {
+	for _, tool := range NewClaudeCodeTools(nil, ClaudeCodeConfig{}) {
+		if tool.(interface{ Available() bool }).Available() {
+			t.Errorf("%s available while disabled", tool.Name())
+		}
+		if res := tool.Execute(context.Background(), map[string]any{}); !res.IsError {
+			t.Errorf("%s executed without a service", tool.Name())
+		}
+	}
+	for _, tool := range NewClaudeCodeTools(&fakeClaudeCode{}, ClaudeCodeConfig{Enabled: true}) {
+		if !tool.(interface{ Available() bool }).Available() {
+			t.Errorf("%s unavailable while enabled", tool.Name())
+		}
+	}
 }

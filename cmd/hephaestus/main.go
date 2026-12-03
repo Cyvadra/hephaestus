@@ -184,6 +184,9 @@ func main() {
 	shellTool.SetInteractionManager(interactions)
 	toolReg.Register(shellTool)
 	toolReg.Register(tools.NewSendFileTool(cfg.ShellBackend == "local" || cfg.ShellBackend == ""))
+	// The claude_code_* tools are always registered so tool groups validate;
+	// they are only available to the LLM when enabled.
+	var claudeCodeSvc tools.ClaudeCodeService
 	if cfg.ClaudeCodeEnabled {
 		claudeCode, err := claudecode.NewManager(claudecode.Config{
 			CLIPath:     cfg.ClaudeCodeCLIPath,
@@ -196,12 +199,14 @@ func main() {
 			log.Fatalf("claude code: %v", err)
 		}
 		defer claudeCode.Close()
-		for _, tool := range tools.NewClaudeCodeTools(claudeCode, tools.ClaudeCodeConfig{
-			Access:               fileAccess,
-			AllowSkipPermissions: cfg.ClaudeCodeAllowSkipPermissions,
-		}) {
-			toolReg.Register(tool)
-		}
+		claudeCodeSvc = claudeCode
+	}
+	for _, tool := range tools.NewClaudeCodeTools(claudeCodeSvc, tools.ClaudeCodeConfig{
+		Enabled:              cfg.ClaudeCodeEnabled,
+		Access:               fileAccess,
+		AllowSkipPermissions: cfg.ClaudeCodeAllowSkipPermissions,
+	}) {
+		toolReg.Register(tool)
 	}
 
 	pluginReg := plugin.NewRegistry(notifier)

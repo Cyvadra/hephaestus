@@ -17,8 +17,8 @@ import (
 
 const defaultClaudeCodeMaxChars = 20_000
 
-// claudeCodeService is the part of claudecode.Manager the tools use.
-type claudeCodeService interface {
+// ClaudeCodeService is the part of claudecode.Manager the tools use.
+type ClaudeCodeService interface {
 	Run(ctx context.Context, req claudecode.Request) (*claudecode.TurnResult, error)
 	Continue(ctx context.Context, req claudecode.Request) (*claudecode.TurnResult, error)
 	Stop(ctx context.Context, owner uint, cwd, sessionID string) error
@@ -30,6 +30,10 @@ type claudeCodeService interface {
 
 // ClaudeCodeConfig configures the claude_code_* tools.
 type ClaudeCodeConfig struct {
+	// Enabled makes the tools available to the LLM. The tools are always
+	// registered so tool groups validate, but disabled ones are skipped when
+	// groups are expanded.
+	Enabled bool
 	// Access bounds which absolute directories the tools may be pointed at.
 	Access FileAccessConfig
 	// AllowSkipPermissions permits --dangerously-skip-permissions. Runs
@@ -47,13 +51,14 @@ type claudeCodeTool struct {
 	required    []string
 	audited     bool
 	config      ClaudeCodeConfig
-	service     claudeCodeService
+	service     ClaudeCodeService
 	run         func(t *claudeCodeTool, ctx context.Context, args map[string]any, cwd string) *toolkit.ToolResult
 }
 
 func (t *claudeCodeTool) Name() string        { return t.name }
 func (t *claudeCodeTool) Description() string { return t.description }
 func (t *claudeCodeTool) Audited() bool       { return t.audited }
+func (t *claudeCodeTool) Available() bool     { return t.config.Enabled && t.service != nil }
 func (t *claudeCodeTool) Delegating()         {}
 
 func (t *claudeCodeTool) Parameters() map[string]any {
@@ -69,6 +74,9 @@ func (t *claudeCodeTool) Parameters() map[string]any {
 }
 
 func (t *claudeCodeTool) Execute(ctx context.Context, args map[string]any) *toolkit.ToolResult {
+	if t.service == nil {
+		return toolkit.ErrorResult(t.name + ": Claude Code is not enabled")
+	}
 	cwd, err := claudeCodePath(ctx, args, t.config.Access)
 	if err != nil {
 		return toolkit.ErrorResult(t.name + ": " + err.Error())
@@ -216,7 +224,7 @@ var (
 )
 
 // NewClaudeCodeTools returns the claude_code_* tools backed by service.
-func NewClaudeCodeTools(service claudeCodeService, config ClaudeCodeConfig) []toolkit.Tool {
+func NewClaudeCodeTools(service ClaudeCodeService, config ClaudeCodeConfig) []toolkit.Tool {
 	mk := func(name, description string, audited bool, props map[string]any, required []string, run func(*claudeCodeTool, context.Context, map[string]any, string) *toolkit.ToolResult) toolkit.Tool {
 		return &claudeCodeTool{name: name, description: description, audited: audited, properties: props, required: required, config: config, service: service, run: run}
 	}
