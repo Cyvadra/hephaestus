@@ -37,6 +37,10 @@ type Config struct {
 	CLIPath string
 	// Model is the default model; empty uses the CLI default.
 	Model string
+	// Settings is a Claude Code settings JSON file passed to the CLI with
+	// --settings (for example a profile that selects a provider or model).
+	// Empty leaves the CLI's own settings sources in charge.
+	Settings string
 	// ConfigDir is the Claude config directory holding projects/; empty uses
 	// $CLAUDE_CONFIG_DIR or ~/.claude.
 	ConfigDir string
@@ -365,6 +369,9 @@ func (m *Manager) open(ctx context.Context, req Request, resumeID string, fork b
 	}
 	if m.cfg.CLIPath != "" {
 		opts.WithCLIPath(m.cfg.CLIPath)
+	}
+	if m.cfg.Settings != "" {
+		opts.WithSettings(m.cfg.Settings)
 	}
 	if len(m.cfg.Env) > 0 {
 		opts.WithEnv(m.cfg.Env)

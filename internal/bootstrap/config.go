@@ -68,11 +68,13 @@ type Config struct {
 	// ClaudeCode* configure the claude_code_* tools backed by the Claude
 	// Code CLI. ClaudeCodeEnabled defaults to false; skipping permissions
 	// (--dangerously-skip-permissions) additionally needs
-	// ClaudeCodeAllowSkipPermissions.
+	// ClaudeCodeAllowSkipPermissions. ClaudeCodeSettings is an optional
+	// settings JSON file passed to the CLI with --settings.
 	ClaudeCodeEnabled               bool
 	ClaudeCodeAllowSkipPermissions  bool
 	ClaudeCodeCLIPath               string
 	ClaudeCodeModel                 string
+	ClaudeCodeSettings              string
 	ClaudeCodeIdleTimeoutSeconds    int
 	ClaudeCodeMaxSessions           int
 	ClaudeCodeMaxTurnTimeoutSeconds int
@@ -137,6 +139,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap: projects root: %w", err)
 	}
+	claudeCodeSettings, err := fsutil.ExpandHome(strings.TrimSpace(os.Getenv("HEPHAESTUS_CLAUDE_CODE_SETTINGS")))
+	if err != nil {
+		return nil, fmt.Errorf("bootstrap: claude code settings: %w", err)
+	}
 	env := &envValues{}
 	cfg := &Config{
 		AuthUsername:                    strings.TrimSpace(os.Getenv("HEPHAESTUS_AUTH_USERNAME")),
@@ -165,6 +171,7 @@ func Load() (*Config, error) {
 		ClaudeCodeAllowSkipPermissions:  env.bool("HEPHAESTUS_CLAUDE_CODE_ALLOW_SKIP_PERMISSIONS"),
 		ClaudeCodeCLIPath:               strings.TrimSpace(os.Getenv("HEPHAESTUS_CLAUDE_CODE_CLI_PATH")),
 		ClaudeCodeModel:                 strings.TrimSpace(os.Getenv("HEPHAESTUS_CLAUDE_CODE_MODEL")),
+		ClaudeCodeSettings:              claudeCodeSettings,
 		ClaudeCodeIdleTimeoutSeconds:    env.int("HEPHAESTUS_CLAUDE_CODE_IDLE_TIMEOUT_SECONDS", 900),
 		ClaudeCodeMaxSessions:           env.int("HEPHAESTUS_CLAUDE_CODE_MAX_SESSIONS", 8),
 		ClaudeCodeMaxTurnTimeoutSeconds: env.int("HEPHAESTUS_CLAUDE_CODE_MAX_TURN_TIMEOUT_SECONDS", 1800),

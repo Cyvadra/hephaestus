@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -48,6 +49,26 @@ func TestLoadRejectsMissingOrShortAuthConfig(t *testing.T) {
 	t.Setenv("HEPHAESTUS_JWT_SECRET", "too-short")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected short JWT secret to fail")
+	}
+}
+
+func TestLoadClaudeCodeSettings(t *testing.T) {
+	t.Setenv("HEPHAESTUS_DATABASE_URL", "test-dsn")
+	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
+	t.Setenv("HEPHAESTUS_CLAUDE_CODE_SETTINGS", " ~/.claude/profiles/opencode-go.json ")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(home, ".claude", "profiles", "opencode-go.json")
+	if cfg.ClaudeCodeSettings != want {
+		t.Fatalf("ClaudeCodeSettings = %q, want %q", cfg.ClaudeCodeSettings, want)
 	}
 }
 

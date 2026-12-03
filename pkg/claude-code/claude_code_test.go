@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +111,27 @@ func TestRunThenContinueReusesLiveSession(t *testing.T) {
 	}
 	if got := len(m.sessions); got != 1 {
 		t.Fatalf("live sessions = %d, want 1 (process reused)", got)
+	}
+}
+
+func TestSettingsFlag(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(t.TempDir(), "opencode-go.json")
+	m, err := NewManager(Config{CLIPath: exe, Env: map[string]string{fakeCLIEnv: "1"}, ConfigDir: t.TempDir(), Settings: settings, IdleTimeout: time.Hour, MaxTurnTime: 20 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+
+	res, err := m.Run(context.Background(), Request{Owner: 1, Cwd: t.TempDir(), Prompt: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Text, "--settings "+settings) {
+		t.Fatalf("settings flag missing from CLI args: %s", res.Text)
 	}
 }
 
