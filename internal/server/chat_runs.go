@@ -12,10 +12,12 @@ import (
 	"github.com/Cyvadra/hephaestus/internal/chatrun"
 	"github.com/Cyvadra/hephaestus/internal/command"
 	"github.com/Cyvadra/hephaestus/internal/interaction"
+	"github.com/Cyvadra/hephaestus/internal/session"
 	"github.com/Cyvadra/hephaestus/internal/steering"
 	"github.com/Cyvadra/hephaestus/internal/store"
 	"github.com/Cyvadra/hephaestus/internal/upload"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 type startChatRunRequest struct {
@@ -31,6 +33,7 @@ type chatRunResponse struct {
 	ProjectID      uint                `json:"project_id"`
 	Kind           store.ChatRunKind   `json:"kind"`
 	Status         store.ChatRunStatus `json:"status"`
+	InputMessageID *uint               `json:"input_message_id,omitempty"`
 	FinalMessageID *uint               `json:"final_message_id,omitempty"`
 	Error          string              `json:"error,omitempty"`
 	StartedAt      *time.Time          `json:"started_at,omitempty"`
@@ -62,7 +65,7 @@ type steeringResponse struct {
 func newChatRunResponse(run *store.ChatRun) chatRunResponse {
 	return chatRunResponse{
 		ID: run.ID, SessionID: run.SessionID, ProjectID: run.ProjectID,
-		Kind: run.Kind, Status: run.Status, FinalMessageID: run.FinalMessageID,
+		Kind: run.Kind, Status: run.Status, InputMessageID: run.InputMessageID, FinalMessageID: run.FinalMessageID,
 		Error: publicRunError(run), StartedAt: run.StartedAt, FinishedAt: run.FinishedAt,
 	}
 }
@@ -109,16 +112,14 @@ func (s *Server) startChatRun(c *gin.Context) {
 	}()
 	switch req.Kind {
 	case store.ChatRunMessage:
+		var prepared bool
 		if strings.HasPrefix(c.GetHeader("Content-Type"), "multipart/form-data") {
-			sessionID, req.Options, uploadResult, execute, request = s.prepareMessageRun(c)
-			if execute == nil {
-				return
-			}
+			sessionID, req.Options, uploadResult, prepared, request = s.prepareMessageRun(c)
 		} else {
-			sessionID, req.Options, _, execute, request = s.prepareMessageRunFromRequest(c, req.Text, req.Options)
-			if execute == nil {
-				return
-			}
+			sessionID, req.Options, _, prepared, request = s.prepareMessageRunFromRequest(c, req.Text, req.Options)
+		}
+		if !prepared {
+			return
 		}
 	case store.ChatRunRegenerate:
 		if err := validateGenerationOptions(&req.Options); err != nil {
@@ -164,14 +165,35 @@ func (s *Server) startChatRun(c *gin.Context) {
 		return
 	}
 
-	run, err := s.chatRuns.Start(sessionID, sess.ProjectID, req.Kind, request, execute)
+	var run *store.ChatRun
+	if req.Kind == store.ChatRunMessage {
+		opts := turnOptions(req.Options, uploadResult, nil)
+		run, err = s.chatRuns.StartAccepted(sessionID, sess.ProjectID, req.Kind, request, func(tx *gorm.DB, run *store.ChatRun) error {
+			input, acceptErr := s.sessions.AcceptMessageTx(tx, sessionID, sess.ProjectID, req.Options.Text, opts.UploadAttachments, opts.ExpectedLeaf, opts.SelectedLeaf, opts.SelectRoot)
+			if acceptErr != nil {
+				return acceptErr
+			}
+			run.InputMessageID = &input.ID
+			opts.AcceptedInputMessageID = &input.ID
+			return nil
+		}, func(ctx context.Context, onDelta func(chat.StreamEvent)) (*chatrun.Result, error) {
+			opts.OnDelta = onDelta
+			result, runErr := s.pipeline.Run(ctx, sessionID, req.Options.Text, opts)
+			return turnRunResult(result, uploadResult), runErr
+		})
+	} else {
+		run, err = s.chatRuns.Start(sessionID, sess.ProjectID, req.Kind, request, execute)
+	}
 	switch {
+	case errors.Is(err, session.ErrStaleActiveLeaf), errors.Is(err, session.ErrInvalidParent):
+		c.JSON(http.StatusConflict, errorResponse{Error: err.Error()})
 	case errors.Is(err, chatrun.ErrRunActive):
 		c.JSON(http.StatusConflict, errorResponse{Error: "a chat generation is already running for this session"})
 	case err != nil:
 		internalError(c, err)
 	default:
 		started = true
+		commitUpload(uploadResult)
 		c.JSON(http.StatusAccepted, newChatRunResponse(run))
 	}
 }
@@ -404,22 +426,22 @@ func (s *Server) respondToQuestions(c *gin.Context) {
 	}
 }
 
-func (s *Server) prepareMessageRun(c *gin.Context) (uint, sendMessageRequest, *upload.Result, chatrun.Execute, map[string]any) {
+func (s *Server) prepareMessageRun(c *gin.Context) (uint, sendMessageRequest, *upload.Result, bool, map[string]any) {
 	sessionID, req, uploadResult, ok := s.prepareMessage(c)
 	if !ok {
-		return 0, sendMessageRequest{}, nil, nil, nil
+		return 0, sendMessageRequest{}, nil, false, nil
 	}
-	return sessionID, req, uploadResult, messageRunExecute(s, sessionID, req, uploadResult), map[string]any{"text": req.Text, "options": req}
+	return sessionID, req, uploadResult, true, map[string]any{"text": req.Text, "options": req}
 }
 
-func (s *Server) prepareMessageRunFromRequest(c *gin.Context, text string, req sendMessageRequest) (uint, sendMessageRequest, *upload.Result, chatrun.Execute, map[string]any) {
+func (s *Server) prepareMessageRunFromRequest(c *gin.Context, text string, req sendMessageRequest) (uint, sendMessageRequest, *upload.Result, bool, map[string]any) {
 	sessionID, err := parseSessionID(c)
 	if err != nil {
 		badRequest(c, err)
-		return 0, sendMessageRequest{}, nil, nil, nil
+		return 0, sendMessageRequest{}, nil, false, nil
 	}
 	if !validateMessageRequest(c, &req, text) {
-		return 0, sendMessageRequest{}, nil, nil, nil
+		return 0, sendMessageRequest{}, nil, false, nil
 	}
 	if command.IsCommand(text) {
 		result, err := s.commands.ExecuteResultContext(c.Request.Context(), sessionID, text)
@@ -431,24 +453,12 @@ func (s *Server) prepareMessageRunFromRequest(c *gin.Context, text string, req s
 			req.Text = result.Edit.Text
 			req.ActiveLeafMessageID = result.Edit.ParentLeafID
 			req.SelectRoot = result.Edit.ParentLeafID == nil
-			return sessionID, req, nil, messageRunExecute(s, sessionID, req, nil), map[string]any{"text": req.Text, "options": req}
+			return sessionID, req, nil, true, map[string]any{"text": req.Text, "options": req}
 		}
-		return 0, sendMessageRequest{}, nil, nil, nil
+		return 0, sendMessageRequest{}, nil, false, nil
 	}
 	req.Text = text
-	return sessionID, req, nil, messageRunExecute(s, sessionID, req, nil), map[string]any{"text": req.Text, "options": req}
-}
-
-func messageRunExecute(s *Server, sessionID uint, req sendMessageRequest, uploadResult *upload.Result) chatrun.Execute {
-	return func(ctx context.Context, onDelta func(chat.StreamEvent)) (*chatrun.Result, error) {
-		result, err := s.pipeline.Run(ctx, sessionID, req.Text, turnOptions(req, uploadResult, onDelta))
-		if result == nil {
-			rollbackUpload(uploadResult)
-			return nil, err
-		}
-		commitUpload(uploadResult)
-		return turnRunResult(result, uploadResult), err
-	}
+	return sessionID, req, nil, true, map[string]any{"text": req.Text, "options": req}
 }
 
 func turnRunResult(result *chat.TurnResult, uploadResult *upload.Result) *chatrun.Result {

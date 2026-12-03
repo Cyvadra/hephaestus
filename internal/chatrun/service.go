@@ -218,7 +218,7 @@ func (s *Service) StartSteeringFallback(sourceRunID, sessionID, projectID uint, 
 	if !ok {
 		return nil, false, nil
 	}
-	run, err := s.startLocked(sessionID, projectID, nil, store.ChatRunMessage, request, execute(pending.Text))
+	run, err := s.startAcceptedLocked(sessionID, projectID, nil, store.ChatRunMessage, request, nil, execute(pending.Text))
 	if err != nil {
 		return nil, false, err
 	}
@@ -249,10 +249,17 @@ func (s *Service) StartSubagent(sessionID, projectID, subagentRunID uint, reques
 func (s *Service) start(sessionID, projectID uint, subagentRunID *uint, kind store.ChatRunKind, request map[string]any, execute Execute) (*store.ChatRun, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.startLocked(sessionID, projectID, subagentRunID, kind, request, execute)
+	return s.startAcceptedLocked(sessionID, projectID, subagentRunID, kind, request, nil, execute)
 }
 
-func (s *Service) startLocked(sessionID, projectID uint, subagentRunID *uint, kind store.ChatRunKind, request map[string]any, execute Execute) (*store.ChatRun, error) {
+// StartAccepted commits normalized input and the pending run together before launching work.
+func (s *Service) StartAccepted(sessionID, projectID uint, kind store.ChatRunKind, request map[string]any, accept func(*gorm.DB, *store.ChatRun) error, execute Execute) (*store.ChatRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.startAcceptedLocked(sessionID, projectID, nil, kind, request, accept, execute)
+}
+
+func (s *Service) startAcceptedLocked(sessionID, projectID uint, subagentRunID *uint, kind store.ChatRunKind, request map[string]any, accept func(*gorm.DB, *store.ChatRun) error, execute Execute) (*store.ChatRun, error) {
 	if s.shuttingDown {
 		return nil, ErrShuttingDown
 	}
@@ -274,7 +281,16 @@ func (s *Service) startLocked(sessionID, projectID uint, subagentRunID *uint, ki
 		if session.ProjectID != projectID {
 			return gorm.ErrRecordNotFound
 		}
-		return tx.Create(run).Error
+		if err := tx.Create(run).Error; err != nil {
+			return err
+		}
+		if accept != nil {
+			if err := accept(tx, run); err != nil {
+				return err
+			}
+			return tx.Model(run).Update("input_message_id", run.InputMessageID).Error
+		}
+		return nil
 	}); err != nil {
 		if isActiveRunConflict(err) {
 			return nil, ErrRunActive

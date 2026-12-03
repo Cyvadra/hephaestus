@@ -410,14 +410,16 @@ func keepRegistered[T any](names []string, known map[string]T, dirty *bool) []st
 // continue from, and a caller-provided optimistic concurrency guard. Branch
 // selection is read-only until the turn is committed.
 type TurnOptions struct {
-	ExpectedLeaf      *uint
-	SelectedLeaf      *uint
-	SelectRoot        bool
-	UploadAttachments []store.MessageAttachment
-	OnDelta           func(StreamEvent)
-	ReasoningEffort   string
-	DisabledTools     []string
-	NotificationIDs   []uint
+	// AcceptedInputMessageID resumes an already durable HTTP input without inserting it twice.
+	AcceptedInputMessageID *uint
+	ExpectedLeaf           *uint
+	SelectedLeaf           *uint
+	SelectRoot             bool
+	UploadAttachments      []store.MessageAttachment
+	OnDelta                func(StreamEvent)
+	ReasoningEffort        string
+	DisabledTools          []string
+	NotificationIDs        []uint
 }
 
 // CompleteConfiguration generates a reference assistant response for a
@@ -510,17 +512,45 @@ func (p *Pipeline) prepareTurn(ctx context.Context, sessionID uint) (turnPrep, c
 // Run processes one incoming user message for sessionID: it assembles
 // context (identity, impressions, compression, active-path history), calls
 // the LLM (running the tool loop as needed), and persists the resulting
-// user/assistant/tool messages as a single transaction. When an interrupted
+// output as a transaction. AcceptedInputMessageID reuses durable input and
+// reconciles incoming-hook edits before generation; other callers persist their
+// incoming messages with the output. When an interrupted
 // LLM stream leaves a persistable assistant response, Run returns it with
 // Metadata["incomplete"] set instead of an error. With opts.OnDelta set,
-// assistant content deltas are streamed as they arrive
-// while persistence still only happens once the turn completes.
+// assistant content deltas are streamed as they arrive; output persistence
+// happens once the turn completes.
 func (p *Pipeline) Run(ctx context.Context, sessionID uint, userText string, opts TurnOptions) (*TurnResult, error) {
 	prep, ctx, err := p.prepareTurn(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
+	var acceptedInput *store.ChatMessage
+	if opts.AcceptedInputMessageID != nil {
+		path := prep.activePath
+		if len(path) == 0 || path[len(path)-1].ID != *opts.AcceptedInputMessageID {
+			path, err = p.sessions.PathAtLeaf(prep.sess, opts.AcceptedInputMessageID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if len(path) == 0 || path[len(path)-1].Role != ds4.RoleUser {
+			return nil, errors.New("chat: accepted input is not a user message")
+		}
+		input := path[len(path)-1]
+		acceptedInput = &input
+		prep.activePath = path[:len(path)-1]
+		opts.ExpectedLeaf = nil
+		opts.SelectedLeaf = nil
+		opts.SelectRoot = false
+		prep.compRow, err = p.sessions.ResolveCompression(&prep.sess, prep.activePath)
+		if err != nil {
+			return nil, err
+		}
+	}
 	expectedLeaf := prep.sess.ActiveLeafMessageID
+	if acceptedInput != nil {
+		expectedLeaf = &acceptedInput.ID
+	}
 	if opts.ExpectedLeaf != nil {
 		if !sameMessageID(prep.sess.ActiveLeafMessageID, opts.ExpectedLeaf) {
 			return nil, session.ErrStaleActiveLeaf
@@ -552,6 +582,10 @@ func (p *Pipeline) Run(ctx context.Context, sessionID uint, userText string, opt
 	}
 
 	pendingUser := store.ChatMessage{Role: ds4.RoleUser, Content: userText, Timestamp: time.Now(), Attachments: append([]store.MessageAttachment(nil), opts.UploadAttachments...)}
+	if acceptedInput != nil {
+		pendingUser = *acceptedInput
+		userText = pendingUser.Content
+	}
 	turn := newTurnContext(sessionID, append(llmContext, pendingUser), len(prep.activePath) == 0, userText)
 	turn.Identity = prep.identity
 	turn.History = append(append([]store.ChatMessage(nil), prep.activePath...), pendingUser)
@@ -579,7 +613,16 @@ func (p *Pipeline) Run(ctx context.Context, sessionID uint, userText string, opt
 	if err != nil {
 		return nil, err
 	}
-	incomingPersistMessages = append(incomingPersistMessages, editedUser)
+	if acceptedInput != nil {
+		runID, _ := toolkit.ChatRunIDFromContext(ctx)
+		if err := p.sessions.ReconcileAcceptedInput(sessionID, acceptedInput.ID, runID, incomingPersistMessages, editedUser); err != nil {
+			return nil, err
+		}
+		parentID = &acceptedInput.ID
+		incomingPersistMessages = nil
+	} else {
+		incomingPersistMessages = append(incomingPersistMessages, editedUser)
+	}
 	result, err := p.runFrom(ctx, sessionID, prep.sess.ProjectID, prep.settings, prep.identity, prep.toolset, turn, parentID, expectedLeaf, incomingPersistMessages, opts.NotificationIDs, opts.OnDelta)
 	if result != nil && err == nil {
 		summaryDone := p.scheduleSessionSummary(ctx, prep.settings.Plugins, result.turn, opts.OnDelta)
@@ -780,8 +823,14 @@ func compressionForRegenerate(compRow *store.Compression, pathUpToUser []store.C
 	if compRow == nil || len(pathUpToUser) == 0 {
 		return compRow
 	}
-	promptID := pathUpToUser[len(pathUpToUser)-1].ID
-	if compRow.LastMessageID < promptID {
+	// IDs identify rows, not chronology: incoming hooks may insert ancestors
+	// after a durable input already has an ID. Only path position establishes
+	// whether the checkpoint stops before the prompt. An absent boundary may
+	// belong to the truncated suffix, so conservatively clamp it as well.
+	if split, found := compressionSplitIndex(pathUpToUser, compRow.LastMessageID); found && split < len(pathUpToUser) {
+		return compRow
+	}
+	if compRow.LastMessageID == 0 {
 		return compRow
 	}
 	clamped := *compRow
@@ -826,7 +875,8 @@ func (p *Pipeline) runFrom(ctx context.Context, sessionID, projectID uint, setti
 		return nil, converseErr
 	}
 
-	commit := p.notificationCommit(notificationIDs)
+	runID, _ := toolkit.ChatRunIDFromContext(ctx)
+	commit := session.OutputCommit(sessionID, runID, p.notificationCommit(notificationIDs))
 	saved, err := p.sessions.AppendMessagesAtLeafWithDeliveries(sessionID, projectID, parentID, expectedLeaf, persistMessages, deliveries, commit)
 	staleLeaf := errors.Is(err, session.ErrStaleActiveLeaf)
 	if staleLeaf {
@@ -954,11 +1004,10 @@ func (p *Pipeline) buildContextParts(reg *registry.Registry, settings store.Sess
 		out = append(out, store.ChatMessage{Role: m.Role, Content: m.Content})
 	}
 
-	for _, m := range activePath {
-		if m.ID > compRow.LastMessageID {
-			out = append(out, m)
-		}
-	}
+	// A checkpoint boundary covers a path prefix, regardless of insertion IDs.
+	// A zero/absent boundary covers none of this path; retain the raw history.
+	split, _ := compressionSplitIndex(activePath, compRow.LastMessageID)
+	out = append(out, activePath[split:]...)
 	return static, out, nil
 }
 

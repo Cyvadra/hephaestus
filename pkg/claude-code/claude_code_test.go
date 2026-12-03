@@ -1,0 +1,184 @@
+package claudecode
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Cyvadra/claude-agent-sdk-go/types"
+)
+
+const fakeCLIEnv = "CLAUDECODE_PKG_FAKE_CLI"
+
+// TestMain lets the test binary stand in for the Claude Code CLI.
+func TestMain(m *testing.M) {
+	if os.Getenv(fakeCLIEnv) != "" {
+		runFakeCLI()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func runFakeCLI() {
+	out := bufio.NewWriter(os.Stdout)
+	emit := func(v any) {
+		data, _ := json.Marshal(v)
+		_, _ = out.Write(append(data, '\n'))
+		_ = out.Flush()
+	}
+	result := func(text string) {
+		emit(map[string]any{
+			"type": "result", "subtype": "success", "session_id": "sess-1",
+			"num_turns": 1, "result": text, "total_cost_usd": 0.5,
+		})
+	}
+	args := strings.Join(os.Args[1:], " ")
+
+	in := bufio.NewScanner(os.Stdin)
+	in.Buffer(make([]byte, 1<<20), 10<<20)
+	for in.Scan() {
+		var msg map[string]any
+		if json.Unmarshal(in.Bytes(), &msg) != nil {
+			continue
+		}
+		switch msg["type"] {
+		case "control_request":
+			req, _ := msg["request"].(map[string]any)
+			resp := map[string]any{}
+			if req["subtype"] == "set_permission_mode" {
+				resp = map[string]any{"mode": req["mode"]}
+			}
+			emit(map[string]any{"type": "control_response", "response": map[string]any{
+				"subtype": "success", "request_id": msg["request_id"], "response": resp,
+			}})
+		case "user":
+			if strings.Contains(in.Text(), "make a plan") {
+				emit(map[string]any{"type": "control_request", "request_id": "perm-1", "request": map[string]any{
+					"subtype": "can_use_tool", "tool_name": "ExitPlanMode", "input": map[string]any{"plan": "1. do it"},
+				}})
+				continue
+			}
+			result("args: " + args)
+		case "control_response":
+			// The permission answer for the plan request ends the turn.
+			result("plan submitted")
+		}
+	}
+}
+
+func newTestManager(t *testing.T) *Manager {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewManager(Config{CLIPath: exe, Env: map[string]string{fakeCLIEnv: "1"}, ConfigDir: t.TempDir(), IdleTimeout: time.Hour, MaxTurnTime: 20 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	return m
+}
+
+func TestRunThenContinueReusesLiveSession(t *testing.T) {
+	m := newTestManager(t)
+	ctx := context.Background()
+	cwd := t.TempDir()
+
+	res, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hello", Mode: types.PermissionModeAcceptEdits})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.SessionID != "sess-1" || res.CostUSD != 0.5 || !strings.Contains(res.Text, "--permission-mode acceptEdits") {
+		t.Fatalf("run result = %+v", res)
+	}
+	if strings.Contains(res.Text, "dangerously") {
+		t.Fatalf("unexpected skip flag: %s", res.Text)
+	}
+
+	res, err = m.Continue(ctx, Request{Owner: 1, Cwd: cwd, SessionID: "sess-1", Prompt: "again", Mode: types.PermissionModePlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.SessionID != "sess-1" {
+		t.Fatalf("continue session = %q", res.SessionID)
+	}
+	if got := len(m.sessions); got != 1 {
+		t.Fatalf("live sessions = %d, want 1 (process reused)", got)
+	}
+}
+
+func TestPlanModeCapturesExitPlanMode(t *testing.T) {
+	m := newTestManager(t)
+	res, err := m.Run(context.Background(), Request{Owner: 1, Cwd: t.TempDir(), Prompt: "make a plan", Mode: types.PermissionModePlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.PlanPending || res.Plan != "1. do it" {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestSkipPermissionsFlags(t *testing.T) {
+	m := newTestManager(t)
+	res, err := m.Run(context.Background(), Request{Owner: 1, Cwd: t.TempDir(), Prompt: "go", SkipPermissions: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.PermissionsSkipped || !strings.Contains(res.Text, "--dangerously-skip-permissions") {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestForeignOwnerCannotContinueOrStop(t *testing.T) {
+	m := newTestManager(t)
+	ctx := context.Background()
+	cwd := t.TempDir()
+	if _, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Continue(ctx, Request{Owner: 2, Cwd: cwd, SessionID: "sess-1", Prompt: "steal"}); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("continue err = %v, want ErrSessionNotFound", err)
+	}
+	if err := m.Stop(ctx, 2, cwd, "sess-1"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("stop err = %v, want ErrSessionNotFound", err)
+	}
+	if _, err := m.Continue(ctx, Request{Owner: 1, Cwd: t.TempDir(), SessionID: "sess-1", Prompt: "x"}); err == nil {
+		t.Fatal("continue with another directory must fail")
+	}
+}
+
+func TestStopClosesLiveSession(t *testing.T) {
+	m := newTestManager(t)
+	ctx := context.Background()
+	cwd := t.TempDir()
+	if _, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Stop(ctx, 1, cwd, "sess-1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.sessions) != 0 {
+		t.Fatal("session still live after Stop")
+	}
+}
+
+func TestMaxSessions(t *testing.T) {
+	exe, _ := os.Executable()
+	m, err := NewManager(Config{CLIPath: exe, Env: map[string]string{fakeCLIEnv: "1"}, ConfigDir: t.TempDir(), MaxSessions: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if _, err := m.Run(context.Background(), Request{Cwd: t.TempDir(), Prompt: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Run(context.Background(), Request{Cwd: t.TempDir(), Prompt: "two"}); !errors.Is(err, ErrTooManySessions) {
+		t.Fatalf("err = %v, want ErrTooManySessions", err)
+	}
+}

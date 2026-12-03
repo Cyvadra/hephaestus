@@ -34,6 +34,7 @@ var (
 	ErrMessageNotOnPath = errors.New("session: message is not on the selected active path")
 	ErrEmptyContent     = errors.New("session: message content cannot be empty")
 	ErrSessionBusy      = errors.New("session: background work is active")
+	ErrRunOutputFenced  = errors.New("session: run output is no longer accepted")
 )
 
 // Patch describes user-editable session metadata. Nil fields are unchanged.
@@ -266,6 +267,48 @@ func (s *Service) AppendMessagesDetachedWithDeliveries(sessionID, projectID uint
 	return s.appendMessagesWithDeliveries(sessionID, projectID, parentID, nil, false, false, msgs, deliveries, commit)
 }
 
+// OutputCommit fences executor output against terminal run transitions and composes
+// the notification acknowledgement in the same transaction. Append callers invoke
+// it after locking the session, preserving session-before-run lock order used by
+// lifecycle operations. The run lock remains held through the output write.
+// A cancelling run may still commit cooperative partial output; a finalized run
+// must never append output, attachments, or acknowledge notifications.
+func OutputCommit(sessionID, runID uint, commit func(*gorm.DB) error) func(*gorm.DB) error {
+	if runID == 0 {
+		return commit
+	}
+	return func(tx *gorm.DB) error {
+		if err := lockLiveRun(tx, sessionID, runID); err != nil {
+			return err
+		}
+		if commit != nil {
+			return commit(tx)
+		}
+		return nil
+	}
+}
+
+// lockLiveRun locks runID for update and fences output once the run is terminal
+// or no longer matches the given predicate.
+func lockLiveRun(tx *gorm.DB, sessionID, runID uint, extra ...any) error {
+	q := store.ForUpdate(tx).Where("id = ? AND session_id = ?", runID, sessionID)
+	if len(extra) > 0 {
+		q = q.Where(extra[0], extra[1:]...)
+	}
+	var run store.ChatRun
+	err := q.First(&run).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrRunOutputFenced
+	}
+	if err != nil {
+		return err
+	}
+	if run.Terminal() {
+		return ErrRunOutputFenced
+	}
+	return nil
+}
+
 func (s *Service) appendMessagesWithDeliveries(sessionID, projectID uint, parentID, expectedLeaf *uint, advanceActiveLeaf, checkActiveLeaf bool, msgs []store.ChatMessage, deliveries []toolkit.FileDelivery, commit func(*gorm.DB) error) ([]store.ChatMessage, error) {
 	if len(msgs) == 0 {
 		return nil, nil
@@ -277,6 +320,11 @@ func (s *Service) appendMessagesWithDeliveries(sessionID, projectID uint, parent
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		if _, err := store.LockSession(tx, sessionID); err != nil {
 			return err
+		}
+		if commit != nil {
+			if err := commit(tx); err != nil {
+				return err
+			}
 		}
 		if err := insertChain(tx, sessionID, parentID, out); err != nil {
 			return err
@@ -320,9 +368,6 @@ func (s *Service) appendMessagesWithDeliveries(sessionID, projectID uint, parent
 			if updated.RowsAffected != 1 {
 				return ErrStaleActiveLeaf
 			}
-		}
-		if commit != nil {
-			return commit(tx)
 		}
 		return nil
 	})

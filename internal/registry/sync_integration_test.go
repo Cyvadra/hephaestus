@@ -19,7 +19,7 @@ func openSyncTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
-	if err := db.AutoMigrate(&Identity{}, &Impression{}, &ToolGroup{}, &Concierge{}, &Workflow{}, &Job{}, &TemplateState{}); err != nil {
+	if err := db.AutoMigrate(&Identity{}, &Impression{}, &ToolGroup{}, &Concierge{}, &Workflow{}, &Job{}, &Constant{}, &TemplateState{}); err != nil {
 		t.Fatalf("migrate registry tables: %v", err)
 	}
 	return db

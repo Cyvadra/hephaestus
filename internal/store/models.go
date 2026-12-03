@@ -84,6 +84,7 @@ type ChatRun struct {
 	Snapshot datatypes.JSONType[ChatRunSnapshot] `gorm:"type:jsonb"`
 	Result   datatypes.JSON                      `gorm:"type:jsonb"`
 
+	InputMessageID *uint
 	FinalMessageID *uint
 	Error          string `gorm:"type:text"`
 	StartedAt      *time.Time

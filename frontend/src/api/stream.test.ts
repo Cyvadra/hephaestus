@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { startBtwQuestion, startChatRun } from './client'
-import { streamBtwQuestion, streamContinue } from './stream'
+import { streamBtwQuestion, streamContinue, streamMessage } from './stream'
+import { authFetch } from './auth'
+import type { ChatRun } from './types'
+
+vi.mock('./auth', () => ({ authFetch: vi.fn() }))
 
 vi.mock('./client', () => ({
   startChatRun: vi.fn(),
@@ -18,6 +22,30 @@ function sseResponse(events: string[]): Response {
     headers: { 'Content-Type': 'text/event-stream' },
   })
 }
+
+describe('message acceptance', () => {
+  it('delivers the accepted identity and awaits early cancellation before observing', async () => {
+    let accept!: (run: ChatRun) => void
+    let finishCancel!: () => void
+    vi.mocked(startChatRun).mockReturnValue(new Promise(resolve => { accept = resolve }))
+    vi.mocked(authFetch).mockClear()
+    vi.mocked(authFetch).mockResolvedValue(sseResponse([]))
+    const cancellation = new Promise<void>(resolve => { finishCancel = resolve })
+    const onAccepted = vi.fn(() => cancellation)
+    const stream = streamMessage(7, 'hello', null, [], undefined, undefined, onAccepted)
+    const next = stream.next()
+    await Promise.resolve()
+    const run = { id: 17, session_id: 7, project_id: 1, kind: 'message', status: 'running', input_message_id: 23 } as ChatRun
+    accept(run)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(onAccepted).toHaveBeenCalledWith(run)
+    expect(authFetch).not.toHaveBeenCalled()
+    finishCancel()
+    await next
+    expect(authFetch).toHaveBeenCalledWith('/api/v1/chat-runs/17/stream', expect.anything())
+  })
+})
 
 describe('streamContinue', () => {
   beforeEach(() => vi.mocked(startChatRun).mockReset())

@@ -34,6 +34,7 @@ replace github.com/ProgramCX/GoQQBot => github.com/Cyvadra/GoQQBot v0.0.0-202608
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
+	github.com/Cyvadra/claude-agent-sdk-go v0.14.0
 	github.com/KyleBanks/depth v1.2.1 // indirect
 	github.com/adamzy/cedar-go v0.0.0-20170805034717-80a9c64b256d // indirect
 	github.com/bytedance/gopkg v0.1.4 // indirect

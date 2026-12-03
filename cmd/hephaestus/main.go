@@ -52,6 +52,7 @@ import (
 	"github.com/Cyvadra/hephaestus/internal/workflow"
 	"github.com/Cyvadra/hephaestus/pkg/channels"
 	channelqq "github.com/Cyvadra/hephaestus/pkg/channels/qq"
+	claudecode "github.com/Cyvadra/hephaestus/pkg/claude-code"
 	"github.com/Cyvadra/hephaestus/pkg/weather"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
@@ -183,6 +184,30 @@ func main() {
 	shellTool.SetInteractionManager(interactions)
 	toolReg.Register(shellTool)
 	toolReg.Register(tools.NewSendFileTool(cfg.ShellBackend == "local" || cfg.ShellBackend == ""))
+	// The claude_code_* tools are always registered so tool groups validate;
+	// they are only available to the LLM when enabled.
+	var claudeCodeSvc tools.ClaudeCodeService
+	if cfg.ClaudeCodeEnabled {
+		claudeCode, err := claudecode.NewManager(claudecode.Config{
+			CLIPath:     cfg.ClaudeCodeCLIPath,
+			Model:       cfg.ClaudeCodeModel,
+			IdleTimeout: time.Duration(cfg.ClaudeCodeIdleTimeoutSeconds) * time.Second,
+			MaxSessions: cfg.ClaudeCodeMaxSessions,
+			MaxTurnTime: time.Duration(cfg.ClaudeCodeMaxTurnTimeoutSeconds) * time.Second,
+		})
+		if err != nil {
+			log.Fatalf("claude code: %v", err)
+		}
+		defer claudeCode.Close()
+		claudeCodeSvc = claudeCode
+	}
+	for _, tool := range tools.NewClaudeCodeTools(claudeCodeSvc, tools.ClaudeCodeConfig{
+		Enabled:              cfg.ClaudeCodeEnabled,
+		Access:               fileAccess,
+		AllowSkipPermissions: cfg.ClaudeCodeAllowSkipPermissions,
+	}) {
+		toolReg.Register(tool)
+	}
 
 	pluginReg := plugin.NewRegistry(notifier)
 	weatherClient, err := weather.NewClient(nil, cfg.WeatherProviders)

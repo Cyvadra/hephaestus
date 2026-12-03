@@ -62,6 +62,7 @@ export async function* streamMessage(
   files: File[] = [],
   options: GenerationOptions = { reasoningEffort: 'high', webSearch: false },
   signal?: AbortSignal,
+  onAccepted?: (run: ChatRun) => void | Promise<void>,
 ): AsyncGenerator<StreamEvent> {
   const run = files.length === 0
     ? await startChatRun(sessionId, 'message', text, options, undefined, activeLeafMessageId)
@@ -70,18 +71,21 @@ export async function* streamMessage(
     yield { sequence: 0, type: 'done', data: { status: 'succeeded', response: run } }
     return
   }
+  await onAccepted?.(run)
   yield* streamRun(run.id, signal)
 }
 
-export async function* streamRegenerate(sessionId: number, options: GenerationOptions, signal?: AbortSignal): AsyncGenerator<StreamEvent> {
+export async function* streamRegenerate(sessionId: number, options: GenerationOptions, signal?: AbortSignal, onAccepted?: (run: ChatRun) => void | Promise<void>): AsyncGenerator<StreamEvent> {
   const run = await startChatRun(sessionId, 'regenerate', '', options)
   if (!isChatRun(run)) return
+  await onAccepted?.(run)
   yield* streamRun(run.id, signal)
 }
 
-export async function* streamContinue(sessionId: number, messageId: number, options: GenerationOptions, signal?: AbortSignal): AsyncGenerator<StreamEvent> {
+export async function* streamContinue(sessionId: number, messageId: number, options: GenerationOptions, signal?: AbortSignal, onAccepted?: (run: ChatRun) => void | Promise<void>): AsyncGenerator<StreamEvent> {
   const run = await startChatRun(sessionId, 'continue', '', options, messageId)
   if (!isChatRun(run)) return
+  await onAccepted?.(run)
   yield* streamRun(run.id, signal)
 }
 
