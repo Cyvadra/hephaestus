@@ -277,5 +277,6 @@ function ConstantsWorkspace({ refreshKey, onDirtyChange, onSaved, onReturnToOver
 }
 
 function renderDescriptor(t: ReturnType<typeof useTranslation>['t'], descriptor: TranslationDescriptor) {
-  return descriptor.key == null ? descriptor.text ?? '' : t(descriptor.key, descriptor.values)
+  if (descriptor.key == null) return descriptor.text ?? ''
+  return descriptor.values == null ? t(descriptor.key) : t(descriptor.key, descriptor.values)
 }
