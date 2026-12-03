@@ -1,7 +1,7 @@
 import { startIdleDiscovery } from '../lib/idleDiscovery'
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type Dispatch, type DragEvent, type SetStateAction } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { ArrowDown, UploadCloud, Zap } from 'lucide-react'
+import { ArrowDown, ChevronDown, ChevronUp, UploadCloud, Zap } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cancelChatRun, cancelSteering, cancelSubagentRun, createSession, editAssistantMessage, forkSessionAtMessage, getActiveChatRun, getConfigurationCatalog, getHistory, getSteering, getSubagentRun, listConcierges, putSteering, respondToInteraction, respondToQuestions, sendCommand, setAutomaticApproval, updateSession } from '../api/client'
 import { streamBtwQuestion, streamContinue, streamMessage, streamRegenerate, streamRun, type StreamEvent } from '../api/stream'
@@ -18,6 +18,7 @@ import { parseAttachmentPrefix, pendingAttachmentPrefix } from '../lib/attachmen
 import { isTerminalSubagentStatus } from '../lib/subagentRuns'
 import { conciergeComposerOptions, composerReasoningEffort, rememberWebSearchPreference, sessionOptionOverrides, supportsWebSearch, webSearchSelectable, WEB_TOOL_GROUP, type AuthorizationMode } from '../lib/composerOptions'
 import { useStickToBottom } from '../lib/useStickToBottom'
+import { adjacentUserMessage } from '../lib/userMessageNavigation'
 import i18n from '../i18n'
 
 const WIDE_CHAT_HISTORY_STORAGE_KEY = 'hephaestus.wideChatHistory'
@@ -197,6 +198,8 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   const createdSessionRef = useRef<number | null>(null)
   const cancelledTitleEditRef = useRef(false)
   const lockedUserMessageIdRef = useRef<number | null>(null)
+  const navigationTargetRef = useRef<{ id: number; top: number } | null>(null)
+  const navigationSelectionRef = useRef<UserMessageNavigationItem | null>(null)
   const highlightedMessageRef = useRef<number | null>(null)
   const [searchParams, setSearchParams] = useSearchParams()
   const selectedConcierge = useMemo(
@@ -262,6 +265,8 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     setStuck(new URLSearchParams(window.location.search).get('highlight') == null)
     highlightedMessageRef.current = null
     lockedUserMessageIdRef.current = null
+    navigationTargetRef.current = null
+    navigationSelectionRef.current = null
     setPreviousUserMessage(null)
     setShowBackToBottom(false)
   }, [sessionId, clearStreamingPresentation, setStuck])
@@ -687,12 +692,24 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     const distanceFromBottom = pane.scrollHeight - pane.scrollTop - pane.clientHeight
     const isNavigationVisible = pane.scrollTop >= HISTORY_NAV_TOP_THRESHOLD && distanceFromBottom >= HISTORY_NAV_BOTTOM_THRESHOLD
     setShowBackToBottom(isNavigationVisible)
+    const items = userMessageNavigationRef.current
+    const selectedId = navigationSelectionRef.current?.id
+    const selected = items.find(item => item.id === selectedId)
+    if (selected) {
+      navigationSelectionRef.current = selected
+      setPreviousUserMessage(current => sameNavigationItem(current, selected) ? current : selected)
+      const target = navigationTargetRef.current
+      if (target && Math.abs(pane.scrollTop - target.top) <= 1) navigationTargetRef.current = null
+      return
+    }
+    navigationSelectionRef.current = null
+    navigationTargetRef.current = null
     if (!isNavigationVisible) {
+      lockedUserMessageIdRef.current = null
       setPreviousUserMessage(null)
       return
     }
 
-    const items = userMessageNavigationRef.current
     const elements = new Map(Array.from(pane.querySelectorAll<HTMLElement>('[data-user-message-id]')).map(element => [
       Number(element.dataset.userMessageId),
       element,
@@ -732,19 +749,53 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     return () => observer.disconnect()
   }, [syncScrollNavigation])
 
-  const handlePreviousUserMessageClick = useCallback(() => {
+  const scrollToUserMessage = useCallback((item: UserMessageNavigationItem, preserveSelection: boolean) => {
     const pane = messagesPaneRef.current
-    if (!pane || !previousUserMessage) return
-    const target = pane.querySelector<HTMLElement>(`[data-user-message-id="${previousUserMessage.id}"]`)
+    if (!pane) return
+    const target = pane.querySelector<HTMLElement>(`[data-user-message-id="${item.id}"]`)
     if (!target) return
-    lockedUserMessageIdRef.current = previousUserMessage.id
-    pane.scrollTo({ top: Math.max(0, messageScrollTop(pane, target) - HISTORY_NAV_TARGET_OFFSET), behavior: 'smooth' })
-  }, [previousUserMessage])
+    const top = Math.max(0, Math.min(pane.scrollHeight - pane.clientHeight, messageScrollTop(pane, target) - HISTORY_NAV_TARGET_OFFSET))
+    lockedUserMessageIdRef.current = item.id
+    if (preserveSelection) {
+      navigationSelectionRef.current = item
+      navigationTargetRef.current = { id: item.id, top }
+      setPreviousUserMessage(item)
+    }
+    setStuck(false)
+    pane.scrollTo({ top, behavior: 'smooth' })
+  }, [setStuck])
+
+  const handlePreviousUserMessageClick = useCallback(() => {
+    if (previousUserMessage) scrollToUserMessage(previousUserMessage, false)
+  }, [previousUserMessage, scrollToUserMessage])
+
+  const handleAdjacentUserMessageClick = useCallback((direction: -1 | 1) => {
+    const current = navigationSelectionRef.current ?? previousUserMessage
+    const target = adjacentUserMessage(userMessageNavigationRef.current, current?.id, direction)
+    if (target) scrollToUserMessage(target, true)
+  }, [previousUserMessage, scrollToUserMessage])
+
+  const releaseNavigationSelection = useCallback(() => {
+    if (!navigationSelectionRef.current) return
+    navigationSelectionRef.current = null
+    navigationTargetRef.current = null
+    lockedUserMessageIdRef.current = null
+    syncScrollNavigation()
+  }, [syncScrollNavigation])
+
+  useEffect(() => {
+    navigationSelectionRef.current = null
+    navigationTargetRef.current = null
+    lockedUserMessageIdRef.current = null
+    syncScrollNavigation()
+  }, [localLeafId, syncScrollNavigation])
 
   const handleBackToBottom = useCallback(() => {
     const pane = messagesPaneRef.current
     if (!pane) return
     lockedUserMessageIdRef.current = null
+    navigationSelectionRef.current = null
+    navigationTargetRef.current = null
     stuckRef.current = true
     pane.scrollTo({ top: pane.scrollHeight, behavior: 'smooth' })
   }, [stuckRef])
@@ -1164,7 +1215,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
       <header
         className="chat-header"
         onDoubleClick={event => {
-          if (event.target instanceof Element && event.target.closest('.chat-history-message')) return
+          if (event.target instanceof Element && event.target.closest('.chat-history-navigation')) return
           handleChatHeaderDoubleClick()
         }}
       >
@@ -1204,20 +1255,35 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
           </div>
         </div>
         {previousUserMessage && (
-          <button
-            type="button"
-            className="chat-history-message"
-            onClick={handlePreviousUserMessageClick}
-            title={`${previousUserMessage.summary} [${previousUserMessage.index}/${userMessageNavigationItems.length}]`}
-            aria-label={t('chat.navigation.previousUserMessage', { index: previousUserMessage.index, total: userMessageNavigationItems.length })}
-          >
-            <span>{previousUserMessage.summary}</span>
-            <small>[{previousUserMessage.index}/{userMessageNavigationItems.length}]</small>
-          </button>
+          <div className="chat-history-navigation">
+            <button
+              type="button"
+              className="chat-history-message"
+              onClick={handlePreviousUserMessageClick}
+              title={`${previousUserMessage.summary} [${previousUserMessage.index}/${userMessageNavigationItems.length}]`}
+              aria-label={t('chat.navigation.previousUserMessage', { index: previousUserMessage.index, total: userMessageNavigationItems.length })}
+            >
+              <span>{previousUserMessage.summary}</span>
+              <small>[{previousUserMessage.index}/{userMessageNavigationItems.length}]</small>
+            </button>
+            <button type="button" className="chat-history-arrow" disabled={previousUserMessage.index <= 1}
+              onClick={() => handleAdjacentUserMessageClick(-1)} title={t('chat.navigation.olderUserMessage')} aria-label={t('chat.navigation.olderUserMessage')}>
+              <ChevronUp size={16} aria-hidden="true" />
+            </button>
+            <button type="button" className="chat-history-arrow" disabled={previousUserMessage.index >= userMessageNavigationItems.length}
+              onClick={() => handleAdjacentUserMessageClick(1)} title={t('chat.navigation.newerUserMessage')} aria-label={t('chat.navigation.newerUserMessage')}>
+              <ChevronDown size={16} aria-hidden="true" />
+            </button>
+          </div>
         )}
       </header>
       <div className={'messages-region' + (wideChatHistory && !isNewSession ? ' wide-chat-history' : '')}>
-        <div className="messages-pane" ref={messagesPaneRef} onScroll={handlePaneScroll}>
+        <div className="messages-pane" ref={messagesPaneRef} onScroll={handlePaneScroll}
+          onWheel={releaseNavigationSelection} onTouchMove={releaseNavigationSelection}
+          onPointerDown={releaseNavigationSelection}
+          onKeyDown={event => {
+            if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) releaseNavigationSelection()
+          }}>
         <div ref={messagesContentRef}>
         {isNewSession ? (
           <div className="empty-state-card">

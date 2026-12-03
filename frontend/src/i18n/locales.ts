@@ -131,6 +131,8 @@ export const resources = {
         },
         navigation: {
           previousUserMessage: '跳转到上一条用户消息，第 {{index}} 条，共 {{total}} 条',
+          olderUserMessage: '上一条用户消息',
+          newerUserMessage: '下一条用户消息',
           backToBottom: '回到底部',
         },
         permission: {
@@ -441,6 +443,8 @@ export const resources = {
         },
         navigation: {
           previousUserMessage: 'Jump to previous user message, {{index}} of {{total}}',
+          olderUserMessage: 'Previous user message',
+          newerUserMessage: 'Next user message',
           backToBottom: 'Back to bottom',
         },
         permission: {
