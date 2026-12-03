@@ -1,0 +1,8 @@
+name: claude_code
+tools:
+  - claude_code_run
+  - claude_code_continue
+  - claude_code_sessions
+  - claude_code_session_get
+  - claude_code_fork
+  - claude_code_stop
