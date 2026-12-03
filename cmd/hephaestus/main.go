@@ -191,6 +191,7 @@ func main() {
 		claudeCode, err := claudecode.NewManager(claudecode.Config{
 			CLIPath:     cfg.ClaudeCodeCLIPath,
 			Model:       cfg.ClaudeCodeModel,
+			Settings:    cfg.ClaudeCodeSettings,
 			IdleTimeout: time.Duration(cfg.ClaudeCodeIdleTimeoutSeconds) * time.Second,
 			MaxSessions: cfg.ClaudeCodeMaxSessions,
 			MaxTurnTime: time.Duration(cfg.ClaudeCodeMaxTurnTimeoutSeconds) * time.Second,
