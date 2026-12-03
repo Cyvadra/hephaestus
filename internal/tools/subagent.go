@@ -39,9 +39,9 @@ func (SubagentTool) Delegating()    {}
 
 func (t SubagentTool) Description() string {
 	if t.mode == store.SubagentModeSpawn {
-		return "Prefer a subagent for substantial work: code development, multi-step operations, independent research, and long-running background tasks, so the main conversation stays focused. Do trivial tasks directly. Starts an independent background subagent and immediately returns its run id. Use spawn when the task can proceed in parallel or its result can be consumed later; monitor it with subagent_status, redirect it with subagent_steer, stop it with subagent_stop, and use await when this response needs its result."
+		return "Prefer Claude Code (claude_code_run) for coding tasks when it is available. For other substantial work (multi-step operations, independent research, and long-running background tasks), prefer a subagent so the main conversation stays focused. Do trivial tasks directly. Starts an independent background subagent and immediately returns its run id. Use spawn when the task can proceed in parallel or its result can be consumed later; monitor it with subagent_status, redirect it with subagent_steer, stop it with subagent_stop, and use await when this response needs its result."
 	}
-	return "Prefer a subagent for substantial work: code development, multi-step operations, independent research, and long-running background tasks, so the main conversation stays focused. Do trivial tasks directly. Forks the current conversation into an independent subagent, waits for it to finish, and returns its result. Use fork when the current response depends on the delegated task's result."
+	return "Prefer Claude Code (claude_code_run) for coding tasks when it is available. For other substantial work (multi-step operations, independent research, and long-running background tasks), prefer a subagent so the main conversation stays focused. Do trivial tasks directly. Forks the current conversation into an independent subagent, waits for it to finish, and returns its result. Use fork when the current response depends on the delegated task's result."
 }
 
 func (SubagentTool) Parameters() map[string]any {

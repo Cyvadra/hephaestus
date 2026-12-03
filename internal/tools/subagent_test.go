@@ -13,7 +13,7 @@ import (
 func TestSubagentToolDescriptionsPreferDelegation(t *testing.T) {
 	for _, mode := range []store.SubagentMode{store.SubagentModeSpawn, store.SubagentModeFork} {
 		description := (&SubagentTool{mode: mode}).Description()
-		for _, required := range []string{"Prefer a subagent", "code development", "multi-step operations", "Do trivial tasks directly"} {
+		for _, required := range []string{"Prefer Claude Code (claude_code_run) for coding tasks", "prefer a subagent", "multi-step operations", "Do trivial tasks directly"} {
 			if !strings.Contains(description, required) {
 				t.Errorf("%s description %q does not contain %q", mode, description, required)
 			}
@@ -57,7 +57,7 @@ func TestSubagentToolRejectsMissingOrInvalidCategory(t *testing.T) {
 func TestShellToolDescriptionPrefersSubagentForSubstantialWork(t *testing.T) {
 	description := (ShellTool{}).Description()
 	for _, required := range []string{
-		"code development",
+		"coding tasks, prefer Claude Code (claude_code_run)",
 		"multi-step operational work",
 		"spawn or fork subagent",
 		"Never run low-value expansive filesystem scans such as `find /`",
