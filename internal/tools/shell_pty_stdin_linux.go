@@ -72,6 +72,17 @@ func processGroupOf(pid int) int {
 	return pgrp
 }
 
+// readsFirstFD reports whether the syscall blocks reading from the file
+// descriptor passed as its first argument. Besides read(2), coreutils cat
+// (9.x) waits on stdin in splice(2), and readv(2) is its vectored form.
+func readsFirstFD(nr int64) bool {
+	switch nr {
+	case unix.SYS_READ, unix.SYS_READV, unix.SYS_SPLICE:
+		return true
+	}
+	return false
+}
+
 func blockedInTTYRead(pid int) bool {
 	base := "/proc/" + strconv.Itoa(pid)
 	data, err := os.ReadFile(base + "/syscall")
@@ -83,7 +94,7 @@ func blockedInTTYRead(pid int) bool {
 		return false
 	}
 	nr, err := strconv.ParseInt(fields[0], 10, 64)
-	if err != nil || nr != unix.SYS_READ {
+	if err != nil || !readsFirstFD(nr) {
 		return false
 	}
 	fd, err := strconv.ParseInt(strings.TrimPrefix(fields[1], "0x"), 16, 64)
