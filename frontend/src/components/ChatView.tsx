@@ -1,8 +1,9 @@
+import { startIdleDiscovery } from '../lib/idleDiscovery'
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type Dispatch, type DragEvent, type SetStateAction } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ArrowDown, UploadCloud, Zap } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { cancelActiveChatRun, cancelSteering, cancelSubagentRun, createSession, editAssistantMessage, forkSessionAtMessage, getActiveChatRun, getConfigurationCatalog, getHistory, getSteering, getSubagentRun, listConcierges, putSteering, respondToInteraction, respondToQuestions, sendCommand, setAutomaticApproval, updateSession } from '../api/client'
+import { cancelChatRun, cancelSteering, cancelSubagentRun, createSession, editAssistantMessage, forkSessionAtMessage, getActiveChatRun, getConfigurationCatalog, getHistory, getSteering, getSubagentRun, listConcierges, putSteering, respondToInteraction, respondToQuestions, sendCommand, setAutomaticApproval, updateSession } from '../api/client'
 import { streamBtwQuestion, streamContinue, streamMessage, streamRegenerate, streamRun, type StreamEvent } from '../api/stream'
 import type { ChatMessage, ChatRun, ConciergeItem, GenerationOptions, InteractionRequest, PermissionInteractionRequest, QuestionsInteractionRequest, ReasoningEffort, ReplayedMessage, SendMessageResponse, Session, SessionTarget, SteeringMode, StreamToolCall, SubagentRunDetail, UploadResult } from '../api/types'
 import { activePath, buildById, buildChildrenMap } from '../lib/tree'
@@ -175,6 +176,11 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   const messagesPaneRef = useRef<HTMLDivElement>(null)
   const messagesContentRef = useRef<HTMLDivElement>(null)
   const { stuckRef, setStuck, scrollToBottom, handleScroll: handleStickScroll } = useStickToBottom(messagesPaneRef, messagesContentRef)
+  const runControlRef = useRef<{ controller: AbortController; runId: number | null; stop: boolean } | null>(null)
+  const discoveryWakeRef = useRef<(() => void) | null>(null)
+  const historyRequestRef = useRef(0)
+  const branchRevisionRef = useRef(0)
+  const selectedBranchRef = useRef(false)
   const streamAbortRef = useRef<AbortController | null>(null)
   const streamSessionRef = useRef<number | null>(null)
   const currentSessionRef = useRef<number | null>(sessionId)
@@ -232,6 +238,8 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     }
 
 		viewEpochRef.current++
+    selectedBranchRef.current = false
+    historyRequestRef.current++
     currentSessionRef.current = sessionId
     if (streamSessionRef.current != null && streamSessionRef.current !== sessionId) {
       streamAbortRef.current?.abort()
@@ -259,6 +267,8 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   }, [sessionId, clearStreamingPresentation, setStuck])
 
   useEffect(() => () => {
+    viewEpochRef.current++
+    streamAbortRef.current?.abort()
     btwAbortRef.current?.abort()
     btwAbortRef.current = null
   }, [])
@@ -277,20 +287,23 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     return () => window.clearTimeout(timer)
   }, [activeSubagentRun, streaming])
 
-  const loadHistory = useCallback(async (targetSessionId: number, signal?: AbortSignal, epoch = viewEpochRef.current) => {
+  const loadHistory = useCallback(async (targetSessionId: number, signal?: AbortSignal, epoch = viewEpochRef.current, preserveBranch = false, syncAuthorization = true) => {
+    const request = ++historyRequestRef.current
+    const branchRevision = branchRevisionRef.current
+    const stream = streamAbortRef.current
+    const isCurrent = () => !signal?.aborted && epoch === viewEpochRef.current
+      && currentSessionRef.current === targetSessionId && request === historyRequestRef.current
+      && stream === streamAbortRef.current && branchRevision === branchRevisionRef.current
     const h = await getHistory(targetSessionId, signal)
-    if (signal?.aborted || epoch !== viewEpochRef.current) return
+    if (!isCurrent()) return
+    const run = h.session.ParentSubagentRunID == null ? null : await getSubagentRun(h.session.ParentSubagentRunID, signal)
+    if (!isCurrent()) return
     setActiveSession(h.session)
-    if (h.session.ParentSubagentRunID != null) {
-      const run = await getSubagentRun(h.session.ParentSubagentRunID, signal)
-      if (signal?.aborted || epoch !== viewEpochRef.current) return
-      setActiveSubagentRun(run)
-    } else {
-      setActiveSubagentRun(null)
-    }
+    setActiveSubagentRun(run)
     setMessages(h.messages)
-    setLocalLeafId(h.session.ActiveLeafMessageID)
-    setAuthorizationMode(h.auto_approve ? 'allowAll' : 'askEachTime')
+    setOptimisticUserMessage(message => message != null && h.messages.some(stored => stored.ID === message.ID) ? null : message)
+    if (!preserveBranch || !selectedBranchRef.current) setLocalLeafId(h.session.ActiveLeafMessageID)
+    if (syncAuthorization) setAuthorizationMode(h.auto_approve ? 'allowAll' : 'askEachTime')
     const owner = `session:${targetSessionId}`
     if (optionsOwnerRef.current !== owner) {
       setGenerationOptions({
@@ -307,12 +320,12 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   const settleStream = useCallback(async (targetSessionId: number, epoch: number, isCurrent: () => boolean, leafId: number | undefined) => {
     if (leafId != null && !stuckRef.current) setReasoningOpenMessageId(leafId)
     try {
-      await loadHistory(targetSessionId, undefined, epoch)
+      await loadHistory(targetSessionId, undefined, epoch, true)
     } catch (cause) {
       if (isCurrent()) setError(String(cause))
     }
     if (!isCurrent()) return false
-    if (leafId != null) setLocalLeafId(leafId)
+    if (leafId != null && !selectedBranchRef.current) setLocalLeafId(leafId)
     clearStreamingPresentation()
     return true
   }, [clearStreamingPresentation, loadHistory, stuckRef])
@@ -344,50 +357,87 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
 
   useEffect(() => {
     if (resolvedSessionId == null) return
-    if (streamAbortRef.current != null && streamSessionRef.current === resolvedSessionId) return
     let disposed = false
-    const controller = new AbortController()
+    let controller: AbortController | null = null
     const epoch = viewEpochRef.current
-    const isCurrent = () => !disposed && !controller.signal.aborted && epoch === viewEpochRef.current && currentSessionRef.current === resolvedSessionId
-    void getActiveChatRun(resolvedSessionId).then(async run => {
-      if (!isCurrent()) return
-      const steering = await getSteering(resolvedSessionId).catch((cause: unknown) => {
+    // Idle ticks skip the full history fetch unless something can have
+    // changed: a run is active, or the user just returned to the tab.
+    let refreshRequested = false
+    const discovery = startIdleDiscovery(async () => {
+      if (streamAbortRef.current != null) return
+      const refresh = refreshRequested
+      refreshRequested = false
+      controller = new AbortController()
+      const requestController = controller
+      let attached = false
+      let completedLeafId: number | undefined
+      const isCurrent = () => !disposed && !requestController.signal.aborted
+        && epoch === viewEpochRef.current && currentSessionRef.current === resolvedSessionId
+        && (!attached || streamAbortRef.current === requestController)
+      try {
+        const run = await getActiveChatRun(resolvedSessionId, requestController.signal)
+        if (!isCurrent() || streamAbortRef.current != null) return
+        if (run == null && !refresh) return
+        // On focus/visibility wakes, also catches runs which completed entirely between checks.
+        await loadHistory(resolvedSessionId, requestController.signal, epoch, true, false)
+        if (!isCurrent() || streamAbortRef.current != null || run == null) return
+        streamAbortRef.current = requestController
+        streamSessionRef.current = resolvedSessionId
+        attached = true
+        runControlRef.current = { controller: requestController, runId: run.id, stop: false }
+        setStreaming(true)
+        const steering = await getSteering(resolvedSessionId).catch((cause: unknown) => {
+          if (isCurrent()) setError(String(cause))
+          return null
+        })
+        if (!isCurrent()) return
+        setPendingSteering(steering?.run_id == null || steering.text == null || steering.mode == null
+          ? null
+          : { sessionId: resolvedSessionId, runId: steering.run_id, text: steering.text, mode: steering.mode })
+        await consumeStream(streamRun(run.id, requestController.signal), requestController.signal, {
+          setStreamingText,
+          setStreamingActivities,
+          onSessionUpdated,
+          onDone: data => {
+            if (isCurrent()) completedLeafId = data.message?.ID
+          },
+          onError: setError,
+          isCurrent,
+        })
+      } catch (cause) {
         if (isCurrent()) setError(String(cause))
-        return null
-      })
-      if (!isCurrent()) return
-      setPendingSteering(steering?.run_id == null || steering.text == null || steering.mode == null
-        ? null
-        : { sessionId: resolvedSessionId, runId: steering.run_id, text: steering.text, mode: steering.mode })
-      setStreaming(true)
-      streamAbortRef.current = controller
-      streamSessionRef.current = resolvedSessionId
-      await consumeStream(streamRun(run.id, controller.signal), controller.signal, {
-        setStreamingText,
-        setStreamingActivities,
-        onSessionUpdated,
-        onDone: async data => {
-          if (!isCurrent()) return
-          await settleStream(resolvedSessionId, epoch, isCurrent, data.message?.ID)
-        },
-        onError: setError,
-			isCurrent,
-      })
-    }).catch((cause: unknown) => {
-      if (!disposed && !controller.signal.aborted && !(cause instanceof Error && cause.message === 'no active chat run')) setError(String(cause))
-    }).finally(() => {
-			if (isCurrent()) {
-        setStreaming(false)
-        setStreamingText('')
-        setStreamingActivities([])
+        throw cause
+      } finally {
+        if (attached && isCurrent()) {
+          try {
+            // Subscription may race finalization, or end without a done event.
+            await settleStream(resolvedSessionId, epoch, isCurrent, completedLeafId)
+          } finally {
+            if (streamAbortRef.current === requestController) {
+              streamAbortRef.current = null
+              streamSessionRef.current = null
+            }
+          }
+        }
       }
-    })
+    }, () => document.visibilityState !== 'hidden')
+    const wake = () => {
+      refreshRequested = true
+      discovery.wake()
+    }
+    discoveryWakeRef.current = wake
+    window.addEventListener('focus', wake)
+    document.addEventListener('visibilitychange', wake)
     return () => {
       disposed = true
-      controller.abort()
+      discovery.stop()
+      if (discoveryWakeRef.current === wake) discoveryWakeRef.current = null
+      controller?.abort()
       if (streamAbortRef.current === controller) streamAbortRef.current = null
+      window.removeEventListener('focus', wake)
+      document.removeEventListener('visibilitychange', wake)
     }
-  }, [resolvedSessionId, onSessionUpdated, settleStream])
+  }, [resolvedSessionId, onSessionUpdated, settleStream, loadHistory])
 
   useEffect(() => {
     void listConcierges(project ?? undefined).then(items => {
@@ -728,14 +778,15 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     // chat run would record the delegation as failed.
     const subagentRunId = activeSession?.ID === resolvedSessionId ? activeSession.ParentSubagentRunID : null
     try {
-      streamAbortRef.current?.abort()
-      clearStreamingPresentation()
-      setPendingSteering(null)
+      const control = runControlRef.current
+      if (control == null || control.controller !== streamAbortRef.current) return
+      control.stop = true
       if (subagentRunId != null) {
         await cancelSubagentRun(subagentRunId)
-      } else {
-        await cancelActiveChatRun(resolvedSessionId)
+      } else if (control.runId != null) {
+        await cancelChatRun(control.runId)
       }
+      // Keep observing: aborting a request is not proof the run was cancelled.
     } catch (cause) {
       setError(String(cause))
     }
@@ -783,6 +834,8 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
 
     const leafId = leafOverride !== undefined ? leafOverride : localLeafId
     const previousLeafId = localLeafId
+    branchRevisionRef.current++
+    selectedBranchRef.current = false
     if (leafOverride !== undefined) setLocalLeafId(leafId ?? null)
     setCommandResponse(null)
     setReplayedMessages([])
@@ -807,10 +860,12 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
 
     const controller = new AbortController()
     streamAbortRef.current = controller
+    const control = { controller, runId: null as number | null, stop: false }
+    runControlRef.current = control
     let targetSessionId = resolvedSessionId
     streamSessionRef.current = targetSessionId
 		const epoch = viewEpochRef.current
-		const isCurrent = () => !controller.signal.aborted && epoch === viewEpochRef.current && currentSessionRef.current === targetSessionId
+		const isCurrent = () => !controller.signal.aborted && streamAbortRef.current === controller && epoch === viewEpochRef.current && currentSessionRef.current === targetSessionId
     let switchedSession = false
 		let completed = false
     try {
@@ -836,7 +891,16 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         if (overrides != null) setActiveSession(await updateSession(created.ID, overrides))
       }
 
-      const gen = streamMessage(targetSessionId, text, leafId, files, generationOptions, controller.signal)
+      const gen = streamMessage(targetSessionId, text, leafId, files, generationOptions, controller.signal, async run => {
+        control.runId = run.id
+        // Honor an early Stop even if this view was left while acceptance arrived.
+        if (control.stop) await cancelChatRun(run.id)
+        if (!isCurrent()) return
+        if (run.input_message_id != null) {
+          setOptimisticUserMessage(message => message == null ? null : { ...message, ID: run.input_message_id! })
+          await loadHistory(targetSessionId!, controller.signal, epoch, true)
+        }
+      })
       await consumeStream(gen, controller.signal, {
         setStreamingText,
         setStreamingActivities,
@@ -863,17 +927,21 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
       if (!controller.signal.aborted) setError(String(cause))
     } finally {
       if (streamAbortRef.current === controller) streamAbortRef.current = null
-      if (!completed && !switchedSession && targetSessionId != null && currentSessionRef.current === targetSessionId) await loadHistory(targetSessionId)
-      if (currentSessionRef.current === targetSessionId) {
+      if (!completed && !switchedSession && targetSessionId != null && currentSessionRef.current === targetSessionId && epoch === viewEpochRef.current) {
+        try { await loadHistory(targetSessionId, undefined, epoch, true) }
+        catch (cause) { if (epoch === viewEpochRef.current) setError(String(cause)) }
+      }
+      if (currentSessionRef.current === targetSessionId && epoch === viewEpochRef.current) {
         clearStreamingPresentation()
         setPendingSteering(null)
+        discoveryWakeRef.current?.()
       }
     }
   }, [clearStreamingPresentation, resolvedSessionId, selectedConcierge, project, localLeafId, loadHistory, onSessionCreated, onSessionUpdated, onSessionTarget, generationOptions, draftToolGroups, draftPlugins, steeringMode, stopActiveRun, streaming, authorizationMode, activeSession, askBtwQuestion, t, setStuck, settleStream])
 
   const runExistingSessionStream = useCallback(async (
     messageId: number,
-    createStream: (signal: AbortSignal) => AsyncGenerator<StreamEvent>,
+    createStream: (signal: AbortSignal, onAccepted: (run: ChatRun) => Promise<void>) => AsyncGenerator<StreamEvent>,
     setActiveMessageId: Dispatch<SetStateAction<number | null>>,
   ) => {
     if (resolvedSessionId == null) return
@@ -886,12 +954,17 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     setStuck(true)
     const controller = new AbortController()
     streamAbortRef.current = controller
+    runControlRef.current = { controller, runId: null, stop: false }
     streamSessionRef.current = resolvedSessionId
     const epoch = viewEpochRef.current
-    const isCurrent = () => !controller.signal.aborted && epoch === viewEpochRef.current && currentSessionRef.current === resolvedSessionId
+    const isCurrent = () => !controller.signal.aborted && streamAbortRef.current === controller && epoch === viewEpochRef.current && currentSessionRef.current === resolvedSessionId
     let completed = false
     try {
-      await consumeStream(createStream(controller.signal), controller.signal, {
+      const control = runControlRef.current!
+      await consumeStream(createStream(controller.signal, async run => {
+        control.runId = run.id
+        if (control.stop) await cancelChatRun(run.id)
+      }), controller.signal, {
         setStreamingText,
         setStreamingActivities,
         onSessionUpdated,
@@ -907,13 +980,17 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
       if (!controller.signal.aborted) setError(String(cause))
     } finally {
       if (streamAbortRef.current === controller) streamAbortRef.current = null
-      if (currentSessionRef.current === resolvedSessionId) {
-        if (!completed) await loadHistory(resolvedSessionId)
+      if (currentSessionRef.current === resolvedSessionId && epoch === viewEpochRef.current) {
+        if (!completed) {
+          try { await loadHistory(resolvedSessionId, undefined, epoch, true) }
+          catch (cause) { if (epoch === viewEpochRef.current) setError(String(cause)) }
+        }
         setStreaming(false)
 		setPendingSteering(null)
         setStreamingText('')
         setStreamingActivities([])
         setActiveMessageId(null)
+        discoveryWakeRef.current?.()
       }
     }
   }, [loadHistory, onSessionUpdated, resolvedSessionId, setStuck, settleStream])
@@ -922,7 +999,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     if (resolvedSessionId == null) return
     await runExistingSessionStream(
       messageId,
-      signal => streamRegenerate(resolvedSessionId, generationOptions, signal),
+      (signal, onAccepted) => streamRegenerate(resolvedSessionId, generationOptions, signal, onAccepted),
       setRegeneratingMessageId,
     )
   }, [generationOptions, resolvedSessionId, runExistingSessionStream])
@@ -931,7 +1008,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     if (resolvedSessionId == null) return
     await runExistingSessionStream(
       messageId,
-      signal => streamContinue(resolvedSessionId, messageId, generationOptions, signal),
+      (signal, onAccepted) => streamContinue(resolvedSessionId, messageId, generationOptions, signal, onAccepted),
       setContinuingMessageId,
     )
   }, [generationOptions, resolvedSessionId, runExistingSessionStream])
@@ -1191,7 +1268,11 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
                   processMessages={item.processMessages}
                   childrenMap={childrenMap}
                   defaultReasoningOpen={item.message.ID === reasoningOpenMessageId}
-                  onBranchSwitch={setLocalLeafId}
+                  onBranchSwitch={leaf => {
+                    branchRevisionRef.current++
+                    selectedBranchRef.current = true
+                    setLocalLeafId(leaf)
+                  }}
                   onEditResend={(newText) => handleSend(newText, [], item.message.ParentMessageID)}
                   onEditAssistant={(content) => handleEditAssistant(item.message.ID, content)}
                   editSaving={editingMessageId === item.message.ID}
