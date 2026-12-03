@@ -9,11 +9,13 @@ tool_groups:
   - project
   - web
   - shell
+  - claude_code
 default_tool_groups:
   - basic
   - chat_history
   - project
   - web
   - shell
+  - claude_code
 plugins: ['environment']
 default_plugins: ['environment']
