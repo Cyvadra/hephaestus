@@ -93,6 +93,104 @@ func compressionTurn(activePath []store.ChatMessage) plugin.TurnContext {
 	return plugin.TurnContext{SessionID: activePath[0].SessionID, Messages: messages, Metadata: map[string]any{}}
 }
 
+func TestImageAwareCompression(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		count, bytes, window int
+	}{
+		{"visual", 8, 0, 4000},
+		{"count", 450, 0, 10000000},
+		{"no-window", 450, 0, 0},
+		{"bytes", 8, 5 << 20, 10000000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, db, sess, body := compressionFixture(t, "## Critical Context\n- Images were inspected; no further visual facts were recorded.")
+			images := make([]map[string]any, tc.count)
+			for i := range images {
+				images[i] = map[string]any{"width": 1280, "height": 768, "data": strings.Repeat("A", tc.bytes)}
+			}
+			raw, err := json.Marshal(images)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := []store.ChatMessage{
+				{ID: 1, SessionID: sess.ID, Role: ds4.RoleUser, Content: "inspect"},
+				{ID: 2, SessionID: sess.ID, Role: ds4.RoleAssistant, ToolCalls: datatypes.JSON(`[{"id":"call"}]`)},
+				{ID: 3, SessionID: sess.ID, Role: ds4.RoleTool, ToolCallID: "call", ToolImages: raw},
+				{ID: 4, SessionID: sess.ID, Role: ds4.RoleAssistant, Content: "done"},
+			}
+			out, err := p.maybeCompress(context.Background(), sess, registry.Identity{ContextWindowTokens: tc.window}, path, nil, compressionTurn(path), 0, len(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(out.Messages) != 3 || out.Messages[1].ID != 4 {
+				t.Fatalf("unexpected retained history: %d messages", len(out.Messages))
+			}
+			if len(out.Messages[0].ToolImages) != 0 {
+				t.Fatal("checkpoint retained images")
+			}
+			prompt := <-body
+			if !strings.Contains(prompt, "pixels are unavailable") || strings.Contains(prompt, "AAAA") {
+				t.Fatal("summarizer received pixels or no omission notice")
+			}
+			var row store.Compression
+			if err := db.First(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+			if row.LastMessageID != 3 {
+				t.Fatalf("split tool exchange at %d", row.LastMessageID)
+			}
+		})
+	}
+}
+
+func TestCompressionRetainsImageExchange(t *testing.T) {
+	p, _, sess, _ := compressionFixture(t, "## Critical Context\n- Continue inspection.")
+	old := datatypes.JSON(`[{"width":1280,"height":768,"data":"OLD"}]`)
+	recent := datatypes.JSON(`[{"width":1,"height":1,"data":"UNCHANGED"}]`)
+	path := []store.ChatMessage{
+		{ID: 1, Role: ds4.RoleUser, Content: strings.Repeat("old ", 1500)},
+		{ID: 2, Role: ds4.RoleAssistant, ToolCalls: datatypes.JSON(`[{"id":"old"}]`)},
+		{ID: 3, Role: ds4.RoleTool, ToolCallID: "old", ToolImages: old},
+		{ID: 4, Role: ds4.RoleAssistant, ToolCalls: datatypes.JSON(`[{"id":"new"}]`)},
+		{ID: 5, Role: ds4.RoleTool, ToolCallID: "new", ToolImages: recent},
+		{ID: 6, Role: ds4.RoleAssistant, Content: "done"},
+	}
+	out, err := p.maybeCompress(context.Background(), sess, registry.Identity{ContextWindowTokens: 4000}, path, nil, compressionTurn(path), 0, len(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Messages) != 5 || out.Messages[1].ID != 4 || out.Messages[2].ID != 5 || string(out.Messages[2].ToolImages) != string(recent) {
+		t.Fatalf("retained exchange changed: %+v", out.Messages)
+	}
+}
+
+func TestImageUsageMetadata(t *testing.T) {
+	text := store.ChatMessage{Content: "hello", ReasoningContent: "reason", ToolCalls: datatypes.JSON(`[]`)}
+	want := transform.EstimateLength(text.Content) + transform.EstimateLength(text.ReasoningContent) + transform.EstimateLength(string(text.ToolCalls))
+	if estimateMessageLength(text) != want {
+		t.Fatal("text-only accounting changed")
+	}
+	for _, raw := range []string{"null", "[]"} {
+		text.ToolImages = datatypes.JSON(raw)
+		if estimateMessageLength(text) != want {
+			t.Fatalf("malformed/empty images changed estimate: %s", raw)
+		}
+	}
+	text.ToolImages = datatypes.JSON(`{broken`)
+	if got := estimateMessageLength(text); got != want+2048 {
+		t.Fatalf("malformed JSON estimate = %d", got)
+	}
+	text.ToolImages = datatypes.JSON(`[{"width":1280,"height":768,"data":"AAAA"}]`)
+	if got := estimateMessageLength(text); got != want+1792 {
+		t.Fatalf("estimate = %d, want %d", got, want+1792)
+	}
+	text.ToolImages = datatypes.JSON(`[{"width":-1,"height":9223372036854775807}]`)
+	if got := estimateMessageLength(text); got != want+2048 {
+		t.Fatalf("invalid geometry estimate = %d", got)
+	}
+}
+
 func TestCompressionSplitIndex(t *testing.T) {
 	path := []store.ChatMessage{{ID: 10}, {ID: 20}, {ID: 30}}
 	if got, ok := compressionSplitIndex(path, 20); !ok || got != 2 {

@@ -120,7 +120,7 @@ func TestLoad_RepositoryConfigExamples(t *testing.T) {
 		"chat_history_search": true,
 		"chat_history_read":   true,
 		"create_project":      true, "list_projects": true,
-		"web_fetch": true, "web_search": true, "shell": true, "send_file": true,
+		"web_fetch": true, "web_search": true, "shell": true, "send_file": true, "view_image": true,
 		"ask_questions":     true,
 		"send_notification": true,
 		"spawn":             true, "fork": true, "await": true,
@@ -131,17 +131,17 @@ func TestLoad_RepositoryConfigExamples(t *testing.T) {
 	if err := reg.Validate(knownTools, map[string]bool{"environment": true, "metaphysics": true}); err != nil {
 		t.Fatalf("Validate repository config: %v", err)
 	}
-	if got, want := reg.ToolGroups["basic"].Tools, []string{"send_file"}; !slices.Equal(got, want) {
+	if got, want := reg.ToolGroups["basic"].Tools, []string{"send_file", "view_image"}; !slices.Equal(got, want) {
 		t.Fatalf("basic tools = %v, want %v", got, want)
 	}
 	if got, want := reg.ToolGroups["chat_history"].Tools, []string{"chat_history_search", "chat_history_read"}; !slices.Equal(got, want) {
 		t.Fatalf("chat_history tools = %v, want %v", got, want)
 	}
 	concierge := reg.Concierges["default"]
-	if got, want := concierge.ToolGroups, []string{"basic", "chat_history", "project", "web", "shell"}; !slices.Equal(got, want) {
+	if got, want := concierge.ToolGroups, []string{"basic", "chat_history", "project", "web", "shell", "claude_code"}; !slices.Equal(got, want) {
 		t.Fatalf("default concierge tool groups = %v, want %v", got, want)
 	}
-	if got, want := concierge.DefaultToolGroups, []string{"basic", "chat_history", "project", "web", "shell"}; !slices.Equal(got, want) {
+	if got, want := concierge.DefaultToolGroups, []string{"basic", "chat_history", "project", "web", "shell", "claude_code"}; !slices.Equal(got, want) {
 		t.Fatalf("default concierge default tool groups = %v, want %v", got, want)
 	}
 

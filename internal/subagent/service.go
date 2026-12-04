@@ -662,14 +662,43 @@ func marshalSeed(seed []store.ChatMessage) ([]byte, error) {
 		}
 	}
 	for len(trimmed) > 0 {
-		encoded, err := json.Marshal(trimmed)
+		encoded, err := store.MarshalMessageSnapshot(trimmed)
 		if err != nil {
 			return nil, err
 		}
 		if len(encoded) <= maxSeedBytes {
 			return encoded, nil
 		}
-		trimmed = append(trimmed[:1], trimmed[2:]...)
+		// Drop older text first. Images are never removed silently: once
+		// only image-bearing messages remain droppable, the oldest image is
+		// replaced with a visible placeholder note.
+		if len(trimmed) > 1 && !hasToolImages(trimmed[1]) {
+			trimmed = append(trimmed[:1], trimmed[2:]...)
+			continue
+		}
+		if !dropOldestToolImages(trimmed) {
+			if len(trimmed) == 1 {
+				break
+			}
+			trimmed = append(trimmed[:1], trimmed[2:]...)
+		}
 	}
 	return nil, errors.New("subagent: seed cannot fit size limit")
+}
+
+func hasToolImages(m store.ChatMessage) bool {
+	return len(m.ToolImages) > 0 && string(m.ToolImages) != "null"
+}
+
+// dropOldestToolImages strips images from the oldest image-bearing message
+// and notes the omission in its content. It reports whether one was found.
+func dropOldestToolImages(messages []store.ChatMessage) bool {
+	for index := range messages {
+		if hasToolImages(messages[index]) {
+			messages[index].ToolImages = nil
+			messages[index].Content += "\n[image omitted from subagent seed: size limit]"
+			return true
+		}
+	}
+	return false
 }

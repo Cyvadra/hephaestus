@@ -5,7 +5,7 @@ go 1.26.11
 require (
 	github.com/6tail/lunar-go v1.4.7
 	github.com/BurntSushi/toml v1.6.0
-	github.com/Cyvadra/ds4 v0.4.0
+	github.com/Cyvadra/ds4 v0.4.1
 	github.com/ProgramCX/GoQQBot v0.0.0
 	github.com/chromedp/chromedp v0.24.0
 	github.com/creack/pty v1.1.24
@@ -29,6 +29,8 @@ require (
 	gorm.io/driver/postgres v1.6.3
 	gorm.io/gorm v1.31.2
 )
+
+require golang.org/x/image v0.38.0
 
 replace github.com/ProgramCX/GoQQBot => github.com/Cyvadra/GoQQBot v0.0.0-20260812211948-aba3cf4b2a34
 

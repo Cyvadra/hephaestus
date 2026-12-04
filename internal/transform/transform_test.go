@@ -210,6 +210,30 @@ func TestCompressIncludesToolCalls(t *testing.T) {
 	}
 }
 
+func TestCompressImageShrinkBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name, response string
+		images         int
+		wantError      bool
+	}{
+		{"text-only", "Useful checkpoint", 0, true},
+		{"image-text-light", "Useful checkpoint", 1792, false},
+		{"image-bounded", strings.Repeat("x", 2000), 1792, true},
+		{"must-shrink-visual", "Useful checkpoint", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, _ := compressClient(t, tc.response)
+			_, err := Compress(context.Background(), client, nil, []CompressMessage{{Role: "tool", Content: "x", ImageUnits: tc.images, ImageCount: 1}}, 256)
+			if tc.wantError && !errors.Is(err, ErrCompressionNotSmaller) {
+				t.Fatalf("error = %v", err)
+			}
+			if !tc.wantError && err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestCompressRejectsEmptyOutput(t *testing.T) {
 	client, _ := compressClient(t, "   ")
 	messages := []CompressMessage{{Role: "user", Content: strings.Repeat("history ", 200)}}

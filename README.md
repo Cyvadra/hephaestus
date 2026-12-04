@@ -243,7 +243,9 @@ This is what separates Hephaestus from "stuffing the chat log back into the mode
 
 ### Tools, web, and attachments
 
-Built-in tool groups cover chat history search (`chat_history`), Project management (`project`), file delivery (`send_file` in `basic`), asking the user questions (`ask_questions`), web search and fetch (`web`), shell (`shell`), and subagent delegation (`subagent`). New Project directories come with an `AGENTS.md` skeleton for recording that workspace's conventions. `web_search` aggregates several search providers, with optional Brave, Tavily, SerpAPI, and SearXNG; `web_fetch` goes through Firecrawl by default and can fall back to a local headless browser.
+Built-in tool groups cover chat history search (`chat_history`), Project management (`project`), file delivery and local image inspection (`send_file` and `view_image` in `basic`), asking the user questions (`ask_questions`), web search and fetch (`web`), shell (`shell`), and subagent delegation (`subagent`). New Project directories come with an `AGENTS.md` skeleton for recording that workspace's conventions. `web_search` aggregates several search providers, with optional Brave, Tavily, SerpAPI, and SearXNG; `web_fetch` goes through Firecrawl by default and can fall back to a local headless browser.
+
+`view_image` takes only a local `path` and supports JPEG, PNG, GIF (first frame composited at its offset on a transparent logical-size canvas), and static WebP. Animated WebP is explicitly rejected; convert it to PNG, JPEG, or GIF first. It always fits images within 1280×768 for landscape/square or 768×1280 for portrait without upscaling, preserves transparency, and never modifies or delivers the source. Processed images remain in model history until normal compression removes their tool messages; model/provider vision support is required. It is unavailable with a remote shell backend.
 
 A user message can carry up to five attachments. Allowed small text files go straight into the prompt; JPEG, PNG, GIF, and WebP can be sent to the current model as vision input; other files are still saved to the Project with a controlled reference.
 

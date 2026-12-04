@@ -184,6 +184,7 @@ func main() {
 	shellTool.SetInteractionManager(interactions)
 	toolReg.Register(shellTool)
 	toolReg.Register(tools.NewSendFileTool(cfg.ShellBackend == "local" || cfg.ShellBackend == ""))
+	toolReg.Register(tools.NewViewImageTool(cfg.ShellBackend == "local" || cfg.ShellBackend == "", fileAccess))
 	// The claude_code_* tools are always registered so tool groups validate;
 	// they are only available to the LLM when enabled.
 	var claudeCodeSvc tools.ClaudeCodeService

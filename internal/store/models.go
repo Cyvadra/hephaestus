@@ -173,7 +173,7 @@ type SubagentRun struct {
 	Category        SubagentCategory  `gorm:"size:32;not null;default:general"`
 	Label           string            `gorm:"size:255;not null"`
 	Prompt          string            `gorm:"type:text;not null"`
-	Seed            datatypes.JSON    `gorm:"type:jsonb"`
+	Seed            datatypes.JSON    `gorm:"type:jsonb" json:"-"`
 	Result          string            `gorm:"type:text"`
 	Error           string            `gorm:"type:text"`
 	StartedAt       *time.Time
@@ -301,6 +301,9 @@ type ChatMessage struct {
 	// ToolCalls is the raw tool_calls payload for an assistant message,
 	// or empty for other roles.
 	ToolCalls datatypes.JSON `gorm:"type:jsonb"`
+
+	// ToolImages stores immutable processed model inputs, hidden from public JSON.
+	ToolImages datatypes.JSON `gorm:"type:jsonb" json:"-"`
 
 	// ToolCallID links a tool-role message back to the assistant
 	// message's tool_calls entry it answers.

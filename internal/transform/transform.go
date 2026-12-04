@@ -123,6 +123,10 @@ type CompressMessage struct {
 	// (reasoning is replayed to the model) but is never rendered to the
 	// summarizer, which must not restate chain-of-thought.
 	Reasoning string
+	// ImageUnits accounts for pixels removed by replacement, not text shown to
+	// the summarizer. ImageCount is rendered only as an explicit omission notice.
+	ImageUnits int
+	ImageCount int
 }
 
 // checkpointPreamble tells the resumed model that the preceding checkpoint is
@@ -209,7 +213,17 @@ func Compress(ctx context.Context, client *llm.Client, prior []Message, messages
 	}
 
 	framed := checkpointPreamble + "\n\n" + summaryOpenTag + "\n" + content + "\n" + summaryCloseTag
-	if EstimateLength(framed) >= priorUnits(prior)+compressSourceUnits(messages) {
+	limit := priorUnits(prior) + compressSourceUnits(messages)
+	imageUnits := 0
+	for _, m := range messages {
+		imageUnits += m.ImageUnits
+	}
+	if imageUnits > 0 {
+		// A useful checkpoint may exceed a nearly empty textual transcript,
+		// but must still shrink the replaced visual context and stay bounded.
+		limit = min(limit+imageUnits, max(limit, 512))
+	}
+	if EstimateLength(framed) >= limit {
 		return Message{}, ErrCompressionNotSmaller
 	}
 
@@ -246,6 +260,9 @@ func writeTranscriptMessage(b *strings.Builder, m CompressMessage) {
 	}
 	b.WriteString("]\n")
 	b.WriteString(m.Content)
+	if m.ImageCount > 0 {
+		fmt.Fprintf(b, "\n[%d image(s) omitted; pixels are unavailable to the summarizer. Preserve only facts established in the text.]", m.ImageCount)
+	}
 	if m.ToolCalls != "" {
 		if m.Content != "" {
 			b.WriteString("\n")

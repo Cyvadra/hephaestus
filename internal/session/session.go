@@ -634,6 +634,7 @@ func (s *Service) fork(sessionID uint, leafID *uint) (*store.Session, error) {
 				Status:           sourceMessage.Status,
 				ReasoningContent: sourceMessage.ReasoningContent,
 				ToolCalls:        append(datatypes.JSON(nil), sourceMessage.ToolCalls...),
+				ToolImages:       append(datatypes.JSON(nil), sourceMessage.ToolImages...),
 				ToolCallID:       sourceMessage.ToolCallID,
 			}
 			if err := tx.Create(&message).Error; err != nil {

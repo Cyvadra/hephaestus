@@ -1,6 +1,10 @@
 package toolkit
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/Cyvadra/hephaestus/internal/media"
+)
 
 // artifactPathsNote points the LLM at send_file for delivering an artifact
 // a tool produced but did not itself deliver to the user.
@@ -11,6 +15,8 @@ const artifactPathsNote = "Use `send_file` with one of these paths to send it to
 // sees, IsError marks a failure, and ArtifactTags exposes local artifact
 // paths the model may want to deliver.
 type ToolResult struct {
+	// Images are model-facing binary inputs, excluded from text and public JSON.
+	Images []media.ToolImage `json:"-"`
 	// ForLLM is the content appended to the conversation for the model.
 	ForLLM string
 	// IsError marks this result as a failure.

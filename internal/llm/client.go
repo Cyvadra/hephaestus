@@ -394,7 +394,32 @@ func (c *Client) buildChat(ctx context.Context, identity registry.Identity, mess
 		builder.AddMessage(ds4.Message{Role: m.Role, Content: m.Content})
 	}
 	for _, m := range withoutOrphanToolResults(messages) {
-		builder.AddMessage(store2ds4(m))
+		msg := store2ds4(m)
+		if len(m.ToolImages) > 0 && string(m.ToolImages) != "null" {
+			// A bad stored image must not poison every later request in the
+			// session, so it is replaced with a text note instead of failing.
+			var images []media.ToolImage
+			var decodeErr error
+			if m.Role != ds4.RoleTool {
+				decodeErr = errors.New("images require a tool-role message")
+			} else if err := json.Unmarshal(m.ToolImages, &images); err != nil {
+				decodeErr = fmt.Errorf("decode tool images: %w", err)
+			}
+			if decodeErr != nil {
+				log.Printf("llm: dropping tool images for call %q: %v", m.ToolCallID, decodeErr)
+				msg.Content += "\n[image omitted: stored image data is invalid]"
+				images = nil
+			}
+			for _, img := range images {
+				if err := img.ValidateHeader(); err != nil {
+					log.Printf("llm: dropping tool image for call %q: %v", m.ToolCallID, err)
+					msg.Content += "\n[image omitted: stored image data is invalid]"
+					continue
+				}
+				msg = msg.WithImages(ds4.ImageBase64(img.Data, img.MIME))
+			}
+		}
+		builder.AddMessage(msg)
 	}
 
 	applyThinking(builder, identity.ReasoningEffort)

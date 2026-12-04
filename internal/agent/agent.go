@@ -544,6 +544,10 @@ func (r *Runner) runToolCalls(ctx context.Context, req Request, callIndex int, a
 		}
 
 		toolMsg := store.ChatMessage{Role: ds4.RoleTool, Content: content, ToolCallID: tc.ID, Timestamp: time.Now()}
+		if !result.IsError && len(result.Images) > 0 {
+			// ToolImage contains only JSON-safe scalar fields; marshaling copies bytes.
+			toolMsg.ToolImages, _ = json.Marshal(result.Images)
+		}
 		messages = append(messages, toolMsg)
 		toPersist = append(toPersist, toolMsg)
 		turn.Messages = messages

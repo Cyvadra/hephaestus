@@ -40,7 +40,9 @@ func (e *PipelineExecutor) ExecuteSubagent(ctx context.Context, run *store.Subag
 	}
 	var seed []store.ChatMessage
 	if len(run.Seed) > 0 {
-		if err := json.Unmarshal(run.Seed, &seed); err != nil {
+		var err error
+		seed, err = store.UnmarshalMessageSnapshot(run.Seed)
+		if err != nil {
 			return 0, "", fmt.Errorf("subagent: decode seed: %w", err)
 		}
 	}

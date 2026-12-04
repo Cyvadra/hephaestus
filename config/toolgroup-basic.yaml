@@ -1,3 +1,4 @@
 name: basic
 tools:
   - send_file
+  - view_image

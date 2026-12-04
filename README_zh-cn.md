@@ -215,7 +215,9 @@ http://127.0.0.1:5173
 
 ### 工具、网页与附件
 
-内置工具组覆盖聊天历史检索（`chat_history`）、Project 管理（`project`）、文件交付（`basic` 中的 `send_file`）、向用户提问（`ask_questions`）、网页搜索与获取（`web`）、Shell（`shell`）和子 Agent 委派（`subagent`）。新建的 Project 目录会附带一份 `AGENTS.md` 骨架，用于记录该工作区的约定。`web_search` 聚合 DuckDuckGo、Sogou 以及可选的 Brave、Tavily、SerpAPI、SearXNG；`web_fetch` 默认经由 Firecrawl，并可回退到本地无头浏览器。
+内置工具组覆盖聊天历史检索（`chat_history`）、Project 管理（`project`）、文件交付与本地图像查看（`basic` 中的 `send_file` 和 `view_image`）、向用户提问（`ask_questions`）、网页搜索与获取（`web`）、Shell（`shell`）和子 Agent 委派（`subagent`）。新建的 Project 目录会附带一份 `AGENTS.md` 骨架，用于记录该工作区的约定。`web_search` 聚合 DuckDuckGo、Sogou 以及可选的 Brave、Tavily、SerpAPI、SearXNG；`web_fetch` 默认经由 Firecrawl，并可回退到本地无头浏览器。
+
+`view_image` 仅接受本地 `path`，支持 JPEG、PNG、GIF（将首帧按原始偏移绘制到透明的逻辑尺寸画布上）和静态 WebP。动画 WebP 会被明确拒绝；请先转换为 PNG、JPEG 或 GIF。图像会在不放大的前提下缩放至横向/正方形 1280×768 或纵向 768×1280 范围内，保留透明度，不修改或交付源文件。处理后的图像会保留在模型历史中，直到常规压缩移除相应工具消息；需要模型及提供商支持视觉输入。远程 Shell 后端不可使用此工具。
 
 一条用户消息最多可附带五个附件。允许的小文本文件会直接进入本轮提示词；JPEG、PNG、GIF、WebP 可作为视觉输入发送给当前模型；其他文件仍会保存在 Project 中并保留受控引用。
 

@@ -1060,7 +1060,7 @@ func (p *Pipeline) maybeCompress(ctx context.Context, sess store.Session, identi
 	for _, m := range turn.Messages {
 		total += estimateMessageLength(m)
 	}
-	result, err := p.compactHistory(ctx, sess, identity, activePath, compRow, total, compactionAuto)
+	result, err := p.compactHistory(ctx, sess, identity, activePath, compRow, total, compactionAuto, imageUsageOf(turn.Messages))
 	if err != nil {
 		return plugin.TurnContext{}, err
 	}
@@ -1097,7 +1097,7 @@ func (p *Pipeline) Compact(ctx context.Context, sessionID uint) (CompactResult, 
 	for _, m := range current {
 		total += estimateMessageLength(m)
 	}
-	result, err := p.compactHistory(ctx, prep.sess, prep.identity, prep.activePath, prep.compRow, total, compactionManual)
+	result, err := p.compactHistory(ctx, prep.sess, prep.identity, prep.activePath, prep.compRow, total, compactionManual, imageUsageOf(current))
 	if err != nil {
 		return CompactResult{}, err
 	}
@@ -1113,18 +1113,30 @@ func (p *Pipeline) Compact(ctx context.Context, sessionID uint) (CompactResult, 
 // the older part of the active path with one checkpoint and persists the
 // coverage. contextUnits is the estimated size of the complete request
 // context, including static impressions and any trailing pending message.
-func (p *Pipeline) compactHistory(ctx context.Context, sess store.Session, identity registry.Identity, activePath []store.ChatMessage, compRow *store.Compression, contextUnits int, mode compactionMode) (compactionResult, error) {
+func (p *Pipeline) compactHistory(ctx context.Context, sess store.Session, identity registry.Identity, activePath []store.ChatMessage, compRow *store.Compression, contextUnits int, mode compactionMode, requestImages ...imageUsage) (compactionResult, error) {
+	// Fallback: count only history a prior compaction has not covered, so
+	// already-compacted images cannot keep pressure on permanently.
+	uncovered := activePath
+	if compRow != nil {
+		if index, ok := compressionSplitIndex(activePath, compRow.LastMessageID); ok {
+			uncovered = activePath[index:]
+		}
+	}
+	images := imageUsageOf(uncovered)
+	if len(requestImages) > 0 {
+		images = requestImages[0]
+	}
 	result := compactionResult{BeforeUnits: contextUnits}
 	// A missing context window makes the trigger threshold meaningless and
 	// would fire compression on every turn; skip rather than pay for an LLM
 	// compaction with no sane target.
-	if identity.ContextWindowTokens <= 0 {
+	if identity.ContextWindowTokens <= 0 && !images.pressured() {
 		result.Reason = "the current identity has no context window configured"
 		return result, nil
 	}
 	switch mode {
 	case compactionAuto:
-		if float64(contextUnits) <= compressionTriggerRatio*float64(identity.ContextWindowTokens) {
+		if float64(contextUnits) <= compressionTriggerRatio*float64(identity.ContextWindowTokens) && !images.pressured() {
 			return result, nil
 		}
 		// Coverage boundaries are stable only when the turn ended on an
@@ -1137,7 +1149,7 @@ func (p *Pipeline) compactHistory(ctx context.Context, sess store.Session, ident
 			result.Reason = "this session has no history to compact"
 			return result, nil
 		}
-		if compRow != nil && float64(contextUnits) < compressionManualMinContextRatio*float64(identity.ContextWindowTokens) {
+		if compRow != nil && !images.pressured() && float64(contextUnits) < compressionManualMinContextRatio*float64(identity.ContextWindowTokens) {
 			result.Reason = fmt.Sprintf("the context is %d estimated units and a recent compaction already covers it", contextUnits)
 			return result, nil
 		}
@@ -1164,6 +1176,9 @@ func (p *Pipeline) compactHistory(ctx context.Context, sess store.Session, ident
 
 	// Keep the newest part of the uncovered history verbatim.
 	retainUnits := int(compressionRetainRatio * float64(identity.ContextWindowTokens))
+	if identity.ContextWindowTokens <= 0 && images.pressured() {
+		retainUnits = 512 // transport-only fallback when no context budget is configured
+	}
 	if mode == compactionManual {
 		if manual := int(compressionManualRetainRatio * float64(toCompressUnits)); manual < retainUnits {
 			retainUnits = manual
@@ -1171,6 +1186,27 @@ func (p *Pipeline) compactHistory(ctx context.Context, sess store.Session, ident
 	}
 	tailStart := selectRetainedTail(toCompress, retainUnits)
 	tailStart = alignTailToToolBoundary(toCompress, tailStart)
+	// Unlike a text-only boundary, an oversized image exchange need not be
+	// retained merely because it crosses the suffix target. Keep the newer
+	// messages and compact that entire exchange together.
+	if tailStart < len(toCompress) && imageUsageOf(toCompress[tailStart:]).units > retainUnits {
+		next := tailStart + 1
+		for next < len(toCompress) && toCompress[next].Role == ds4.RoleTool {
+			next++
+		}
+		tailStart = next
+	}
+	// Under transport pressure, keep only a small image suffix. Advance by
+	// complete exchanges, never separating a call from any of its results.
+	if images.pressured() {
+		for tailStart < len(toCompress) && imageUsageOf(toCompress[tailStart:]).retainPressure() {
+			next := tailStart + 1
+			for next < len(toCompress) && toCompress[next].Role == ds4.RoleTool {
+				next++
+			}
+			tailStart = next
+		}
+	}
 	older, tail := toCompress[:tailStart], toCompress[tailStart:]
 	if len(older) == 0 {
 		result.Reason = "there is no older history beyond the retained tail"
@@ -1180,7 +1216,7 @@ func (p *Pipeline) compactHistory(ctx context.Context, sess store.Session, ident
 	for _, m := range older {
 		olderUnits += estimateMessageLength(m)
 	}
-	if olderUnits < compressionMinOlderUnits {
+	if olderUnits < compressionMinOlderUnits && imageUsageOf(older).count == 0 {
 		result.Reason = fmt.Sprintf("only %d estimated units are eligible, below the %d-unit minimum", olderUnits, compressionMinOlderUnits)
 		return result, nil
 	}
@@ -1199,7 +1235,10 @@ func (p *Pipeline) compactHistory(ctx context.Context, sess store.Session, ident
 	input := make([]transform.CompressMessage, len(older))
 	summarizableUnits := 0
 	for i, m := range older {
+		visual := messageImageUsage(m)
 		input[i] = transform.CompressMessage{
+			ImageUnits: visual.units,
+			ImageCount: visual.count,
 			Role:       m.Role,
 			Content:    m.Content,
 			ToolCalls:  string(m.ToolCalls),
@@ -1213,7 +1252,11 @@ func (p *Pipeline) compactHistory(ctx context.Context, sess store.Session, ident
 	// target one third of their combined size. The target counts only what the
 	// summarizer sees (content and tool calls); the shrink guard separately
 	// counts reasoning, which is replayed to the model and freed on replacement.
-	checkpoint, err := transform.Compress(ctx, p.llm, prior, input, (priorLength+summarizableUnits)/3)
+	target := (priorLength + summarizableUnits) / 3
+	if imageUsageOf(older).count > 0 {
+		target = max(target, 256)
+	}
+	checkpoint, err := transform.Compress(ctx, p.llm, prior, input, target)
 	if errors.Is(err, transform.ErrCompressionNotSmaller) {
 		// The model could not beat the history it would replace. Keep the
 		// turn uncompressed rather than aborting; the auto trigger fires at
@@ -1305,7 +1348,53 @@ func alignTailToToolBoundary(messages []store.ChatMessage, start int) int {
 func estimateMessageLength(m store.ChatMessage) int {
 	return transform.EstimateLength(m.Content) +
 		transform.EstimateLength(m.ReasoningContent) +
-		transform.EstimateLength(string(m.ToolCalls))
+		transform.EstimateLength(string(m.ToolCalls)) + messageImageUsage(m).units
+}
+
+// Transport budgets reserve 25% of ds4's 600-image / 48 MiB body limits
+// for the pending turn, attachment images, JSON framing, and tool definitions.
+// Encoded bytes are tracked separately: base64 is not visual context.
+type imageUsage struct {
+	units, count, bytes int
+}
+
+func (u imageUsage) pressured() bool      { return u.count >= 450 || u.bytes >= 36<<20 }
+func (u imageUsage) retainPressure() bool { return u.count > 90 || u.bytes > 7<<20 }
+
+func imageUsageOf(messages []store.ChatMessage) imageUsage {
+	var total imageUsage
+	for _, m := range messages {
+		u := messageImageUsage(m)
+		total.units += u.units
+		total.count += u.count
+		total.bytes += u.bytes
+	}
+	return total
+}
+
+func messageImageUsage(m store.ChatMessage) imageUsage {
+	// Decode metadata only; never decode pixels or allocate decoded base64.
+	var images []struct {
+		Width  int `json:"width"`
+		Height int `json:"height"`
+	}
+	if len(m.ToolImages) == 0 {
+		return imageUsage{}
+	}
+	if json.Unmarshal(m.ToolImages, &images) != nil {
+		return imageUsage{units: 2048, count: 1, bytes: len(m.ToolImages)}
+	}
+	u := imageUsage{count: len(images), bytes: len(m.ToolImages)}
+	for _, image := range images {
+		// Conservative tile estimate with bounded arithmetic for corrupt metadata.
+		w, h := image.Width, image.Height
+		if w <= 0 || h <= 0 || w > 25000 || h > 25000 {
+			u.units += 2048
+			continue
+		}
+		u.units += 256 + 256*((w+511)/512)*((h+511)/512)
+	}
+	return u
 }
 
 // converse runs the first LLM call and, while the model requests tool
