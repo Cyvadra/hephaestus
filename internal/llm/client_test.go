@@ -39,7 +39,7 @@ func TestCallStreamReturnsOnFinishReasonWithoutDoneOrEOF(t *testing.T) {
 		server.Close()
 	}()
 
-	client := &Client{ds4: ds4.New("test").WithBaseURL(server.URL)}
+	client := &Client{ds4: newDS4Client("test").WithBaseURL(server.URL)}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	started := time.Now()
@@ -84,7 +84,7 @@ func stallingStreamServer(t *testing.T, chunks int, interval time.Duration) (*ht
 
 func TestCallStreamAbortsWhenStreamGoesSilent(t *testing.T) {
 	server, _ := stallingStreamServer(t, 1, 0)
-	client := (&Client{ds4: ds4.New("test").WithBaseURL(server.URL)}).WithStreamIdleTimeout(100 * time.Millisecond)
+	client := (&Client{ds4: newDS4Client("test").WithBaseURL(server.URL)}).WithStreamIdleTimeout(100 * time.Millisecond)
 	started := time.Now()
 	_, err := client.CallStream(context.Background(), registry.Identity{}, []store.ChatMessage{{Role: ds4.RoleUser, Content: "Hello"}}, nil, nil)
 	if !errors.Is(err, ErrStreamIdle) {
@@ -103,7 +103,7 @@ func TestCallStreamIdleTimerResetsOnEachChunk(t *testing.T) {
 	// Five chunks 60ms apart outlast a 100ms timeout in total but never go
 	// silent for that long, so the stream must only abort after the last one.
 	server, _ := stallingStreamServer(t, 5, 60*time.Millisecond)
-	client := (&Client{ds4: ds4.New("test").WithBaseURL(server.URL)}).WithStreamIdleTimeout(100 * time.Millisecond)
+	client := (&Client{ds4: newDS4Client("test").WithBaseURL(server.URL)}).WithStreamIdleTimeout(100 * time.Millisecond)
 	_, err := client.CallStream(context.Background(), registry.Identity{}, []store.ChatMessage{{Role: ds4.RoleUser, Content: "Hello"}}, nil, nil)
 	var incomplete *IncompleteResponseError
 	if !errors.Is(err, ErrStreamIdle) || !errors.As(err, &incomplete) || incomplete.Message.ReasoningContent != "xxxxx" {
@@ -113,7 +113,7 @@ func TestCallStreamIdleTimerResetsOnEachChunk(t *testing.T) {
 
 func TestCallStreamCallerCancelIsNotReportedAsIdle(t *testing.T) {
 	server, _ := stallingStreamServer(t, 1, 0)
-	client := (&Client{ds4: ds4.New("test").WithBaseURL(server.URL)}).WithStreamIdleTimeout(time.Minute)
+	client := (&Client{ds4: newDS4Client("test").WithBaseURL(server.URL)}).WithStreamIdleTimeout(time.Minute)
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	_, err := client.CallStream(ctx, registry.Identity{}, []store.ChatMessage{{Role: ds4.RoleUser, Content: "Hello"}}, nil, nil)
@@ -154,7 +154,7 @@ func TestCallAttachesToolExampleToDescription(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := &Client{ds4: ds4.New("test").WithBaseURL(server.URL)}
+	client := &Client{ds4: newDS4Client("test").WithBaseURL(server.URL)}
 	if _, err := client.Call(context.Background(), registry.Identity{}, []store.ChatMessage{}, []toolkit.Tool{exampleTool{}}); err != nil {
 		t.Fatalf("Call() error = %v", err)
 	}
@@ -234,7 +234,7 @@ func TestCallOmitsOrphanToolResultsFromLegacyInterruptedTurn(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := &Client{ds4: ds4.New("test").WithBaseURL(server.URL)}
+	client := &Client{ds4: newDS4Client("test").WithBaseURL(server.URL)}
 	messages := []store.ChatMessage{
 		{Role: ds4.RoleUser, Content: "run it"},
 		{Role: ds4.RoleAssistant, Content: "calling tool"},
@@ -294,7 +294,7 @@ func TestCallAttachesOnlyFinalUserVisualUploads(t *testing.T) {
 		t.Fatal(err)
 	}
 	visual := store.MessageAttachment{Path: "uploads/2026-08-22/scan.png", Name: "scan.png", MIME: "image/png", Kind: store.MessageAttachmentVisualInput}
-	client := &Client{ds4: ds4.New("test").WithBaseURL(server.URL)}
+	client := &Client{ds4: newDS4Client("test").WithBaseURL(server.URL)}
 
 	ctx := toolkit.WithWorkspace(context.Background(), workspace)
 	if _, err := client.Call(ctx, registry.Identity{}, []store.ChatMessage{{Role: ds4.RoleUser, Content: "describe", Attachments: []store.MessageAttachment{visual}}}, nil); err != nil {
@@ -372,7 +372,7 @@ func TestCallWithoutThinkingReusesIdentityAndFullContext(t *testing.T) {
 		{Role: ds4.RoleUser, Content: "summary instruction"},
 	}
 
-	client := &Client{ds4: ds4.New("test").WithBaseURL(server.URL)}
+	client := &Client{ds4: newDS4Client("test").WithBaseURL(server.URL)}
 	if _, err := client.CallWithoutThinking(context.Background(), identity, messages); err != nil {
 		t.Fatalf("CallWithoutThinking() error = %v", err)
 	}
@@ -415,7 +415,7 @@ func TestContinueStreamUsesAssistantPrefixCompletion(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := &Client{ds4: ds4.New("test").WithBaseURL(server.URL)}
+	client := &Client{ds4: newDS4Client("test").WithBaseURL(server.URL)}
 	response, err := client.ContinueStream(
 		context.Background(),
 		registry.Identity{MaxTokens: 256000},
@@ -484,7 +484,7 @@ func TestRawCallRetriesWithProviderMaxTokens(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := &Client{ds4: ds4.New("test").WithBaseURL(server.URL)}
+	client := &Client{ds4: newDS4Client("test").WithBaseURL(server.URL)}
 	content, err := client.RawCall(context.Background(), "system", "user", 101)
 	if err != nil {
 		t.Fatalf("RawCall() error = %v", err)
@@ -552,7 +552,7 @@ func TestCallStreamAbortsDegenerateReasoning(t *testing.T) {
 		server.Close()
 	}()
 
-	client := &Client{ds4: ds4.New("test").WithBaseURL(server.URL)}
+	client := &Client{ds4: newDS4Client("test").WithBaseURL(server.URL)}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -626,7 +626,7 @@ func TestCallStreamGuardDisabledHonoursConfig(t *testing.T) {
 		server.Close()
 	}()
 
-	client := (&Client{ds4: ds4.New("test").WithBaseURL(server.URL)}).WithGuard(GuardConfig{Disabled: true})
+	client := (&Client{ds4: newDS4Client("test").WithBaseURL(server.URL)}).WithGuard(GuardConfig{Disabled: true})
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	_, err := client.CallStream(ctx, registry.Identity{}, []store.ChatMessage{{Role: ds4.RoleUser, Content: "Hello"}}, nil, nil)

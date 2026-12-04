@@ -76,15 +76,27 @@ var (
 	maxTokensRangePattern = regexp.MustCompile(`(?i)valid range of max_tokens is\s*\[\s*\d+\s*,\s*(\d+)\s*\]`)
 )
 
+// newDS4Client builds the underlying client with every provider pinned to the
+// wire protocol hephaestus expects. ds4 v0.4 defaults to ProtocolAuto, which
+// probes Anthropic and Responses endpoints on first use; these callers (and
+// their configured endpoints) speak the protocols they were set up for, so
+// probing would add failing requests and delay.
+func newDS4Client(apiKey string) *ds4.Client {
+	return ds4.New(apiKey).
+		WithOfficialProtocol(ds4.ProtocolChat).
+		WithLocalProtocol(ds4.ProtocolChat).
+		WithAnthropicProtocol(ds4.ProtocolAnthropic)
+}
+
 // New creates a Client authenticated with apiKey.
 func New(apiKey string) *Client {
-	return &Client{ds4: ds4.New(apiKey)}
+	return &Client{ds4: newDS4Client(apiKey)}
 }
 
 // NewWithLocalModel creates a Client that also routes model names advertised
 // by a local OpenAI-compatible endpoint to that endpoint.
 func NewWithLocalModel(apiKey, localURL, localAPIKey string) *Client {
-	client := ds4.New(apiKey)
+	client := newDS4Client(apiKey)
 	if localURL != "" {
 		client.WithLocalKey(localAPIKey).WithLocalURL(localURL)
 	}
@@ -98,7 +110,7 @@ func (c *Client) WithAnthropic(url, apiKey, workspace string, models []string) *
 	if url == "" {
 		return c
 	}
-	c.ds4.WithAnthropicURL(url).WithAnthropicKey(apiKey)
+	c.ds4.WithAnthropicURL(url).WithAnthropicKey(apiKey).WithAnthropicProtocol(ds4.ProtocolAnthropic)
 	if workspace != "" {
 		c.ds4.WithAnthropicWorkspace(workspace)
 	}
@@ -112,7 +124,7 @@ func (c *Client) WithAnthropic(url, apiKey, workspace string, models []string) *
 // requests to baseURL instead of the provider default. It exists for
 // self-hosted endpoints and for tests that point at a stub server.
 func NewWithBaseURL(apiKey, baseURL string) *Client {
-	return &Client{ds4: ds4.New(apiKey).WithBaseURL(baseURL)}
+	return &Client{ds4: newDS4Client(apiKey).WithBaseURL(baseURL)}
 }
 
 // Call sends messages (in order) to the model configured by identity,
