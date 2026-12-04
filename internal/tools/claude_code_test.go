@@ -148,6 +148,89 @@ func TestClaudeCodeRunReturnsPlan(t *testing.T) {
 	}
 }
 
+func TestClaudeCodeEffortSchema(t *testing.T) {
+	want := []string{"low", "medium", "high", "xhigh", "max"}
+	for _, name := range []string{"claude_code_run", "claude_code_continue"} {
+		tool := claudeCodeToolByName(t, &fakeClaudeCode{}, ClaudeCodeConfig{}, name)
+		props, _ := tool.Parameters()["properties"].(map[string]any)
+		param, ok := props["effort"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: missing effort param", name)
+		}
+		if param["type"] != "string" {
+			t.Errorf("%s: effort type = %v, want string", name, param["type"])
+		}
+		got, _ := param["enum"].([]string)
+		if len(got) != len(want) {
+			t.Fatalf("%s: effort enum = %v, want %v", name, got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("%s: effort enum = %v, want %v", name, got, want)
+			}
+		}
+	}
+}
+
+func TestClaudeCodeEffortForwarding(t *testing.T) {
+	dir := t.TempDir()
+	access := FileAccessConfig{SharedRoots: []string{dir}}
+	cases := []struct {
+		name    string
+		tool    string
+		mode    string
+		effort  string
+		want    types.EffortLevel
+		wantErr bool
+	}{
+		{name: "run omitted", tool: "claude_code_run"},
+		{name: "run low", tool: "claude_code_run", effort: "low", want: types.EffortLow},
+		{name: "run medium", tool: "claude_code_run", effort: "medium", want: types.EffortMedium},
+		{name: "run high", tool: "claude_code_run", effort: "high", want: types.EffortHigh},
+		{name: "run xhigh", tool: "claude_code_run", effort: "xhigh", want: types.EffortXHigh},
+		{name: "run max", tool: "claude_code_run", effort: "max", want: types.EffortMax},
+		{name: "run plan omitted stays unset", tool: "claude_code_run", mode: "plan"},
+		{name: "run plan explicit wins", tool: "claude_code_run", mode: "plan", effort: "high", want: types.EffortHigh},
+		{name: "continue medium", tool: "claude_code_continue", effort: "medium", want: types.EffortMedium},
+		{name: "run invalid", tool: "claude_code_run", effort: "extreme", wantErr: true},
+		{name: "run invalid case", tool: "claude_code_run", effort: "High", wantErr: true},
+		{name: "continue invalid", tool: "claude_code_continue", effort: "ultra", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &fakeClaudeCode{result: claudecode.TurnResult{SessionID: "s1"}}
+			tool := claudeCodeToolByName(t, svc, ClaudeCodeConfig{Access: access}, tc.tool)
+			args := map[string]any{"path": dir, "prompt": "x"}
+			if tc.tool == "claude_code_continue" {
+				args["session_id"] = "s1"
+			}
+			if tc.mode != "" {
+				args["mode"] = tc.mode
+			}
+			if tc.effort != "" {
+				args["effort"] = tc.effort
+			}
+			res := tool.Execute(context.Background(), args)
+			if tc.wantErr {
+				if !res.IsError || !strings.Contains(res.ForLLM, "effort must be one of") {
+					t.Fatalf("result = %+v, want effort error", res)
+				}
+				return
+			}
+			if res.IsError {
+				t.Fatal(res.ForLLM)
+			}
+			got := svc.runReq.Effort
+			if tc.tool == "claude_code_continue" {
+				got = svc.continueReq.Effort
+			}
+			if got != tc.want {
+				t.Fatalf("effort = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestClaudeCodeToolsAreAudited(t *testing.T) {
 	for _, tool := range NewClaudeCodeTools(&fakeClaudeCode{}, ClaudeCodeConfig{}) {
 		_, delegating := tool.(toolkit.Delegating)

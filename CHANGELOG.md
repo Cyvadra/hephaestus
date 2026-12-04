@@ -22,6 +22,7 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 - `POST /sessions` 接受 `auto_approve`：可在会话创建时即开启「全部允许」，无需创建后再改一次。该策略与 `/interact auto-approve` 一样只属于当前服务进程。
 - 失控输出守卫：流式响应中检测模型退化（重复字符、重复短语或重复整句，且不返回 `finish_reason`），及时中止请求并截去重复片段，避免其被持久化并在下一轮回灌为上下文；被截断的消息以 `incomplete` 状态保留干净前缀，中止原因写入日志。作用于 content、reasoning 与工具调用参数三类通道，阈值由 `HEPHAESTUS_LLM_REPETITION_*` 与 `HEPHAESTUS_LLM_MAX_CHANNEL_BYTES` 配置，详见 README。
 - `HEPHAESTUS_CHATRUN_MAX_EVENT_BYTES`：单次对话运行可持久化的流式载荷上限，超出即取消运行，防止 `chat_run_events` 无限增长。
+- `claude_code_run` / `claude_code_continue` 新增可选 `effort` 参数（`low`/`medium`/`high`/`xhigh`/`max`）：未指定时默认 `low`，`plan` 模式默认 `medium`，显式取值优先。续跑时若生效的 effort 与进程启动时不同，会重启 CLI 进程并从磁盘恢复会话。
 
 ### Changed
 
@@ -37,6 +38,7 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 
 ### Fixed
 
+- **Claude Code 会话续跑的若干生命周期问题**：续跑不再继承上一轮的 `bypassPermissions`（未再次声明跳过授权时回落到 `default`）；改变 effort 触发的重启会沿用原会话的模型；并发续跑同一会话时返回「会话忙」，不再中断进行中的回合；CLI 进程与会话存储使用同一个配置目录；首个回合尚未结束的新会话也计入 `MaxSessions`，并在关闭时一并清理。
 - **首次连接空 PostgreSQL 数据库时无法启动**：全文检索索引在创建 `sessions` 表之前建立，报错 `relation "sessions" does not exist`。已有数据库不受影响，因此此前未被发现。
 - **通过界面或 API 修改配置后，重启可能被静态模板静默覆盖**：写回记录时未更新 `updated_at`，而模板同步正是依据「文件是否比记录更新」来决定是否覆盖。
 - 工具调用密集的运行在生成快照时耗时可达数十分钟，并使会话长时间处于 `running`：快照构建改为合并流式片段后一次序列化，复杂度从平方级降为线性。

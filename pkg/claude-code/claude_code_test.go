@@ -7,10 +7,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	claude "github.com/Cyvadra/claude-agent-sdk-go"
 	"github.com/Cyvadra/claude-agent-sdk-go/types"
 )
 
@@ -35,7 +37,7 @@ func runFakeCLI() {
 	result := func(text string) {
 		emit(map[string]any{
 			"type": "result", "subtype": "success", "session_id": "sess-1",
-			"num_turns": 1, "result": text, "total_cost_usd": 0.5,
+			"num_turns": 1, "result": text + " pid: " + strconv.Itoa(os.Getpid()), "total_cost_usd": 0.5,
 		})
 	}
 	args := strings.Join(os.Args[1:], " ")
@@ -72,6 +74,34 @@ func runFakeCLI() {
 	}
 }
 
+// resultPID extracts the fake CLI process id appended to every result.
+func resultPID(t *testing.T, text string) int {
+	t.Helper()
+	const marker = " pid: "
+	i := strings.LastIndex(text, marker)
+	if i < 0 {
+		t.Fatalf("no pid in result %q", text)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(text[i+len(marker):]))
+	if err != nil {
+		t.Fatalf("parse pid from %q: %v", text, err)
+	}
+	return pid
+}
+
+// seedSession writes a minimal transcript so GetInfo can find a session that
+// the fake CLI never persists on disk.
+func seedSession(t *testing.T, m *Manager, cwd, sessionID string) {
+	t.Helper()
+	dir := filepath.Join(m.cfg.ConfigDir, "projects", claude.ProjectKeyForDirectory(cwd))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, sessionID+".jsonl"), []byte("{\"type\":\"summary\",\"summary\":\"test\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func newTestManager(t *testing.T) *Manager {
 	t.Helper()
 	exe, err := os.Executable()
@@ -95,19 +125,25 @@ func TestRunThenContinueReusesLiveSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.SessionID != "sess-1" || res.CostUSD != 0.5 || !strings.Contains(res.Text, "--permission-mode acceptEdits") {
+	if res.SessionID != "sess-1" || res.CostUSD != 0.5 || !strings.Contains(res.Text, "--permission-mode acceptEdits") || !strings.Contains(res.Text, "--effort low") {
 		t.Fatalf("run result = %+v", res)
 	}
 	if strings.Contains(res.Text, "dangerously") {
 		t.Fatalf("unexpected skip flag: %s", res.Text)
 	}
+	pid := resultPID(t, res.Text)
 
-	res, err = m.Continue(ctx, Request{Owner: 1, Cwd: cwd, SessionID: "sess-1", Prompt: "again", Mode: types.PermissionModePlan})
+	// Changing the mode in-band is not a CLI flag change, so the process is
+	// reused; passing the current effort keeps it that way.
+	res, err = m.Continue(ctx, Request{Owner: 1, Cwd: cwd, SessionID: "sess-1", Prompt: "again", Mode: types.PermissionModePlan, Effort: types.EffortLow})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.SessionID != "sess-1" {
 		t.Fatalf("continue session = %q", res.SessionID)
+	}
+	if got := resultPID(t, res.Text); got != pid {
+		t.Fatalf("pid changed %d -> %d, want process reused", pid, got)
 	}
 	if got := len(m.sessions); got != 1 {
 		t.Fatalf("live sessions = %d, want 1 (process reused)", got)
@@ -132,6 +168,114 @@ func TestSettingsFlag(t *testing.T) {
 	}
 	if !strings.Contains(res.Text, "--settings "+settings) {
 		t.Fatalf("settings flag missing from CLI args: %s", res.Text)
+	}
+}
+
+func TestEffortDefaults(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name string
+		req  Request
+		want string
+	}{
+		{name: "default", req: Request{Prompt: "hi"}, want: "--effort low"},
+		{name: "plan", req: Request{Prompt: "hi", Mode: types.PermissionModePlan}, want: "--effort medium"},
+		{name: "plan explicit", req: Request{Prompt: "hi", Mode: types.PermissionModePlan, Effort: types.EffortHigh}, want: "--effort high"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newTestManager(t)
+			tc.req.Owner = 1
+			tc.req.Cwd = t.TempDir()
+			res, err := m.Run(ctx, tc.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(res.Text, tc.want) {
+				t.Fatalf("text = %q, want %q", res.Text, tc.want)
+			}
+		})
+	}
+}
+
+func TestContinueRestartsOnEffortChange(t *testing.T) {
+	m := newTestManager(t)
+	ctx := context.Background()
+	cwd := t.TempDir()
+
+	res, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hi", Mode: types.PermissionModeAcceptEdits})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := resultPID(t, res.Text)
+
+	seedSession(t, m, cwd, res.SessionID)
+	res, err = m.Continue(ctx, Request{Owner: 1, Cwd: cwd, SessionID: res.SessionID, Prompt: "go", Effort: types.EffortHigh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := resultPID(t, res.Text)
+	if got == pid {
+		t.Fatal("process reused, want restart on effort change")
+	}
+	pid = got
+	if !strings.Contains(res.Text, "--effort high") || !strings.Contains(res.Text, "--permission-mode acceptEdits") {
+		t.Fatalf("restart text = %q, want new effort and preserved mode", res.Text)
+	}
+
+	res, err = m.Continue(ctx, Request{Owner: 1, Cwd: cwd, SessionID: res.SessionID, Prompt: "again", Effort: types.EffortHigh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resultPID(t, res.Text); got != pid {
+		t.Fatalf("pid changed %d -> %d, want no restart for unchanged effort", pid, got)
+	}
+}
+
+func TestContinueOmittedEffortUsesEffectiveMode(t *testing.T) {
+	m := newTestManager(t)
+	ctx := context.Background()
+	cwd := t.TempDir()
+
+	res, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hi", Mode: types.PermissionModePlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Text, "--effort medium") {
+		t.Fatalf("plan run text = %q, want medium", res.Text)
+	}
+	pid := resultPID(t, res.Text)
+
+	res, err = m.Continue(ctx, Request{Owner: 1, Cwd: cwd, SessionID: res.SessionID, Prompt: "again"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resultPID(t, res.Text); got != pid {
+		t.Fatalf("pid changed %d -> %d, want reuse for plan/medium", pid, got)
+	}
+}
+
+func TestContinueSkipRestartPreservesMode(t *testing.T) {
+	m := newTestManager(t)
+	ctx := context.Background()
+	cwd := t.TempDir()
+
+	res, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hi", Mode: types.PermissionModeAcceptEdits})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := resultPID(t, res.Text)
+
+	seedSession(t, m, cwd, res.SessionID)
+	res, err = m.Continue(ctx, Request{Owner: 1, Cwd: cwd, SessionID: res.SessionID, Prompt: "go", SkipPermissions: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resultPID(t, res.Text); got == pid {
+		t.Fatal("process reused, want restart on skip-permissions change")
+	}
+	if !strings.Contains(res.Text, "--permission-mode acceptEdits") || !strings.Contains(res.Text, "--dangerously-skip-permissions") {
+		t.Fatalf("restart text = %q, want preserved mode and skip flag", res.Text)
 	}
 }
 

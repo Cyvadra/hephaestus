@@ -120,8 +120,16 @@ var claudeCodeModes = map[string]types.PermissionMode{
 	"bypassPermissions": types.PermissionModeBypassPermissions,
 }
 
-// claudeCodeTurnArgs parses the mode and skip-permissions arguments shared
-// by run and continue, enforcing the skip-permissions gate.
+var claudeCodeEfforts = map[string]types.EffortLevel{
+	"low":    types.EffortLow,
+	"medium": types.EffortMedium,
+	"high":   types.EffortHigh,
+	"xhigh":  types.EffortXHigh,
+	"max":    types.EffortMax,
+}
+
+// turnArgs parses the mode, effort and skip-permissions arguments shared by
+// run and continue, enforcing the skip-permissions gate.
 func (t *claudeCodeTool) turnArgs(ctx context.Context, args map[string]any, cwd string) (claudecode.Request, error) {
 	req := claudecode.Request{Cwd: cwd}
 	req.Owner, _ = toolkit.SessionIDFromContext(ctx)
@@ -141,6 +149,13 @@ func (t *claudeCodeTool) turnArgs(ctx context.Context, args map[string]any, cwd 
 			return req, fmt.Errorf("mode must be one of default, plan, acceptEdits, bypassPermissions; got %q", name)
 		}
 		req.Mode = mode
+	}
+	if name, _ := args["effort"].(string); name != "" {
+		effort, ok := claudeCodeEfforts[name]
+		if !ok {
+			return req, fmt.Errorf("effort must be one of low, medium, high, xhigh, max; got %q", name)
+		}
+		req.Effort = effort
 	}
 	skip, _ := args["dangerously_skip_permissions"].(bool)
 	req.SkipPermissions = skip || req.Mode == types.PermissionModeBypassPermissions
@@ -220,6 +235,11 @@ var (
 		"type":        "boolean",
 		"description": "Run with --dangerously-skip-permissions: Claude Code executes every tool without asking. Disabled unless the operator enabled it. Cannot be combined with mode=plan.",
 	}
+	claudeCodeEffortParam = map[string]any{
+		"type":        "string",
+		"enum":        []string{"low", "medium", "high", "xhigh", "max"},
+		"description": "Thinking effort. Defaults to low, or medium in plan mode; an explicit value always wins, including in plan mode. Changing it on continue restarts the session's CLI process.",
+	}
 	claudeCodeSessionParam = map[string]any{"type": "string", "description": "Claude Code session id returned by claude_code_run."}
 )
 
@@ -235,6 +255,7 @@ func NewClaudeCodeTools(service ClaudeCodeService, config ClaudeCodeConfig) []to
 			map[string]any{
 				"prompt":                       map[string]any{"type": "string", "description": "The task for Claude Code."},
 				"mode":                         claudeCodeModeParam,
+				"effort":                       claudeCodeEffortParam,
 				"model":                        map[string]any{"type": "string", "description": "Optional model override."},
 				"resume_session_id":            map[string]any{"type": "string", "description": "Resume this earlier session instead of starting a new one."},
 				"fork":                         map[string]any{"type": "boolean", "description": "With resume_session_id: branch into a new session instead of appending."},
@@ -254,6 +275,7 @@ func NewClaudeCodeTools(service ClaudeCodeService, config ClaudeCodeConfig) []to
 				"session_id":                   claudeCodeSessionParam,
 				"prompt":                       map[string]any{"type": "string", "description": "Follow-up message."},
 				"mode":                         claudeCodeModeParam,
+				"effort":                       claudeCodeEffortParam,
 				"dangerously_skip_permissions": claudeCodeSkipParam,
 			}, []string{"session_id", "prompt"},
 			func(t *claudeCodeTool, ctx context.Context, args map[string]any, cwd string) *toolkit.ToolResult {

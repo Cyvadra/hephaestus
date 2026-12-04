@@ -69,6 +69,9 @@ type Request struct {
 	// Mode is the permission mode; empty means default.
 	Mode  types.PermissionMode
 	Model string
+	// Effort is the thinking effort level. Empty resolves to EffortLow, or
+	// EffortMedium when the effective permission mode is plan.
+	Effort types.EffortLevel
 	// SessionID is the session to resume (Run) or continue (Continue).
 	SessionID string
 	// Fork makes Run start a new session branching from SessionID.
@@ -111,9 +114,12 @@ type session struct {
 	cwd    string
 	client *claude.Client
 	mode   types.PermissionMode
+	effort types.EffortLevel
+	model  string // launch model, kept so a restart does not fall back to the default
 	skip   bool
 
 	mu       sync.Mutex // guards the fields below
+	closed   bool       // set by drop; a closed session is never registered
 	busy     bool
 	lastUsed time.Time
 	plan     string
@@ -133,7 +139,12 @@ type Manager struct {
 	mu       sync.Mutex
 	sessions map[string]*session
 	owners   map[string]uint
-	pending  int
+	// starting holds processes that are connected or connecting but not yet in
+	// sessions (fresh and forked sessions until their first turn ends). They
+	// count toward MaxSessions and are closed by Close.
+	starting map[*session]struct{}
+	// reserved holds session ids with a continuation in flight.
+	reserved map[string]struct{}
 	closed   bool
 }
 
@@ -149,7 +160,12 @@ func NewManager(cfg Config) (*Manager, error) {
 	if cfg.MaxTurnTime <= 0 {
 		cfg.MaxTurnTime = 30 * time.Minute
 	}
-	store, err := types.NewFileSessionStore(cfg.ConfigDir)
+	// One directory serves both the transcript store and the CLI process.
+	dir := cfg.ConfigDir
+	if dir == "" {
+		dir = cfg.Env["CLAUDE_CONFIG_DIR"]
+	}
+	store, err := types.NewFileSessionStore(dir)
 	if err != nil {
 		return nil, fmt.Errorf("claudecode: session store: %w", err)
 	}
@@ -161,6 +177,8 @@ func NewManager(cfg Config) (*Manager, error) {
 		cancel:   cancel,
 		sessions: map[string]*session{},
 		owners:   map[string]uint{},
+		starting: map[*session]struct{}{},
+		reserved: map[string]struct{}{},
 	}
 	m.wg.Add(1)
 	go m.janitor()
@@ -192,12 +210,33 @@ func (m *Manager) Continue(ctx context.Context, req Request) (*TurnResult, error
 	if strings.TrimSpace(req.Prompt) == "" {
 		return nil, errors.New("claudecode: prompt must be non-empty")
 	}
+	// Reserve the session before reconfiguring it, so a concurrent call cannot
+	// drop a process that is mid-turn.
+	release, err := m.reserve(req.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	s, err := m.lookup(req)
 	if err != nil {
 		return nil, err
 	}
-	if s != nil && s.skip != req.SkipPermissions {
-		// --dangerously-skip-permissions is a CLI flag: restart the process.
+	// Resolve the effective mode and effort before dropping anything: after a
+	// drop the live mode is gone, and req.Mode may be empty.
+	mode := effectiveMode(req, s)
+	effort := effectiveEffort(req, mode)
+	var prevModel string
+	if s != nil && (s.skip != req.SkipPermissions || s.effort != effort) {
+		// --dangerously-skip-permissions and --effort are CLI flags: restart
+		// the process. Effort can differ solely because the effective mode
+		// changed, e.g. acceptEdits/low -> plan/medium.
+		s.mu.Lock()
+		busy := s.busy
+		s.mu.Unlock()
+		if busy {
+			return nil, ErrSessionBusy
+		}
+		prevModel = s.model
 		m.drop(s)
 		s = nil
 	}
@@ -205,14 +244,20 @@ func (m *Manager) Continue(ctx context.Context, req Request) (*TurnResult, error
 		if _, err := m.GetInfo(req.Cwd, req.SessionID); err != nil {
 			return nil, fmt.Errorf("%w: %s", ErrSessionNotFound, req.SessionID)
 		}
-		if s, err = m.open(ctx, req, req.SessionID, false); err != nil {
+		// Preserve the resolved mode across resume/restart.
+		reopen := req
+		reopen.Mode = mode
+		if reopen.Model == "" {
+			reopen.Model = prevModel
+		}
+		if s, err = m.open(ctx, reopen, req.SessionID, false); err != nil {
 			return nil, err
 		}
-	} else if req.Mode != "" && req.Mode != s.mode {
-		if err := s.client.SetPermissionMode(ctx, req.Mode); err != nil {
+	} else if mode != s.mode {
+		if err := s.client.SetPermissionMode(ctx, mode); err != nil {
 			return nil, fmt.Errorf("claudecode: set permission mode: %w", err)
 		}
-		s.mode = req.Mode
+		s.mode = mode
 	}
 	return m.finish(ctx, s, req)
 }
@@ -295,6 +340,10 @@ func (m *Manager) Close() {
 		live = append(live, s)
 	}
 	m.sessions = map[string]*session{}
+	for s := range m.starting {
+		live = append(live, s)
+	}
+	m.starting = map[*session]struct{}{}
 	m.mu.Unlock()
 
 	m.cancel()
@@ -334,6 +383,34 @@ func (m *Manager) lookup(req Request) (*session, error) {
 	return s, nil
 }
 
+// effectiveMode is the mode a turn will actually run in: explicit request
+// mode, then the live session's mode, then the default.
+func effectiveMode(req Request, live *session) types.PermissionMode {
+	if req.Mode != "" {
+		return req.Mode
+	}
+	if live != nil {
+		// Bypass is only inherited while this request still skips permissions.
+		if live.mode == types.PermissionModeBypassPermissions && !req.SkipPermissions {
+			return types.PermissionModeDefault
+		}
+		return live.mode
+	}
+	return types.PermissionModeDefault
+}
+
+// effectiveEffort resolves the effort a turn will run with. An explicit
+// request value wins; otherwise plan mode is medium and everything else low.
+func effectiveEffort(req Request, mode types.PermissionMode) types.EffortLevel {
+	if req.Effort != "" {
+		return req.Effort
+	}
+	if mode == types.PermissionModePlan {
+		return types.EffortMedium
+	}
+	return types.EffortLow
+}
+
 // open starts a CLI process for a new, resumed or forked session.
 func (m *Manager) open(ctx context.Context, req Request, resumeID string, fork bool) (*session, error) {
 	m.mu.Lock()
@@ -341,29 +418,28 @@ func (m *Manager) open(ctx context.Context, req Request, resumeID string, fork b
 		m.mu.Unlock()
 		return nil, errors.New("claudecode: manager is closed")
 	}
-	if len(m.sessions)+m.pending >= m.cfg.MaxSessions {
+	if len(m.sessions)+len(m.starting) >= m.cfg.MaxSessions {
 		m.mu.Unlock()
 		return nil, ErrTooManySessions
 	}
-	m.pending++
-	m.mu.Unlock()
-	defer func() {
-		m.mu.Lock()
-		m.pending--
-		m.mu.Unlock()
-	}()
-
-	mode := req.Mode
-	if mode == "" {
-		mode = types.PermissionModeDefault
-	}
-	s := &session{owner: req.Owner, cwd: req.Cwd, mode: mode, skip: req.SkipPermissions, lastUsed: time.Now()}
-
-	opts := types.NewClaudeAgentOptions().WithCWD(req.Cwd).WithPermissionMode(mode)
+	mode := effectiveMode(req, nil)
+	effort := effectiveEffort(req, mode)
 	model := req.Model
 	if model == "" {
 		model = m.cfg.Model
 	}
+	s := &session{owner: req.Owner, cwd: req.Cwd, mode: mode, effort: effort, model: model, skip: req.SkipPermissions, lastUsed: time.Now()}
+	// The slot is held until the session is registered or closed.
+	m.starting[s] = struct{}{}
+	m.mu.Unlock()
+	fail := func() {
+		m.mu.Lock()
+		delete(m.starting, s)
+		m.mu.Unlock()
+	}
+
+	opts := types.NewClaudeAgentOptions().WithCWD(req.Cwd).WithPermissionMode(mode).WithEffort(effort).
+		WithConfigDir(m.store.ConfigDir())
 	if model != "" {
 		opts.WithModel(model)
 	}
@@ -373,9 +449,12 @@ func (m *Manager) open(ctx context.Context, req Request, resumeID string, fork b
 	if m.cfg.Settings != "" {
 		opts.WithSettings(m.cfg.Settings)
 	}
-	if len(m.cfg.Env) > 0 {
-		opts.WithEnv(m.cfg.Env)
+	env := make(map[string]string, len(m.cfg.Env)+1)
+	for k, v := range m.cfg.Env {
+		env[k] = v
 	}
+	env["CLAUDE_CONFIG_DIR"] = m.store.ConfigDir() // never diverge from the store
+	opts.WithEnv(env)
 	if len(m.cfg.AllowedTools) > 0 {
 		opts.WithAllowedTools(m.cfg.AllowedTools...)
 	}
@@ -391,22 +470,31 @@ func (m *Manager) open(ctx context.Context, req Request, resumeID string, fork b
 	// The client outlives this call, so it hangs off the manager's context.
 	client, err := claude.NewClient(m.ctx, opts)
 	if err != nil {
+		fail()
 		return nil, fmt.Errorf("claudecode: create client: %w", err)
 	}
 	if err := client.Connect(ctx); err != nil {
 		_ = client.Close(context.Background())
+		fail()
 		return nil, fmt.Errorf("claudecode: connect: %w", err)
 	}
 	s.client = client
 	s.id = resumeID
+	m.mu.Lock()
+	if m.closed {
+		delete(m.starting, s)
+		m.mu.Unlock()
+		closeClient(s)
+		return nil, errors.New("claudecode: manager is closed")
+	}
 	if resumeID != "" && !fork {
-		m.mu.Lock()
 		if m.owners[resumeID] == 0 {
 			m.owners[resumeID] = req.Owner
 		}
 		m.sessions[resumeID] = s
-		m.mu.Unlock()
+		delete(m.starting, s)
 	}
+	m.mu.Unlock()
 	return s, nil
 }
 
@@ -434,16 +522,26 @@ func (s *session) canUseTool(_ context.Context, toolName string, input map[strin
 func (m *Manager) finish(ctx context.Context, s *session, req Request) (*TurnResult, error) {
 	res, err := m.turn(ctx, s, req)
 	if err != nil {
-		if s.id == "" {
-			closeClient(s)
+		// A session still in starting (fresh or forked) was never registered,
+		// so nothing else can reach it: drop it to free its slot and process.
+		m.mu.Lock()
+		_, unregistered := m.starting[s]
+		m.mu.Unlock()
+		if unregistered {
+			m.drop(s)
 		}
 		return nil, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed {
+	s.mu.Lock()
+	dropped := s.closed
+	s.mu.Unlock()
+	if m.closed || dropped {
+		// Close or Stop already closed the process; do not re-register it.
 		return res, nil
 	}
+	delete(m.starting, s)
 	if s.id != res.SessionID {
 		delete(m.sessions, s.id)
 		s.id = res.SessionID
@@ -536,12 +634,32 @@ func (m *Manager) turn(ctx context.Context, s *session, req Request) (*TurnResul
 
 // drop removes s from the pool and closes its process.
 func (m *Manager) drop(s *session) {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
 	m.mu.Lock()
 	if m.sessions[s.id] == s {
 		delete(m.sessions, s.id)
 	}
+	delete(m.starting, s)
 	m.mu.Unlock()
 	closeClient(s)
+}
+
+// reserve marks id as having a continuation in flight. A second concurrent
+// call for the same id gets ErrSessionBusy instead of reconfiguring it.
+func (m *Manager) reserve(id string) (func(), error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.reserved[id]; ok {
+		return nil, ErrSessionBusy
+	}
+	m.reserved[id] = struct{}{}
+	return func() {
+		m.mu.Lock()
+		delete(m.reserved, id)
+		m.mu.Unlock()
+	}, nil
 }
 
 func closeClient(s *session) {
