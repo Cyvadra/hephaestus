@@ -16,7 +16,7 @@ func TestContinueDropsInheritedBypass(t *testing.T) {
 	m := newTestManager(t)
 	ctx := context.Background()
 	cwd := t.TempDir()
-	res, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hi", Mode: types.PermissionModeBypassPermissions, SkipPermissions: true})
+	res, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hi", SkipPermissions: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,15 +63,15 @@ func TestStartingSessionCountsTowardLimit(t *testing.T) {
 	m.cfg.MaxSessions = 1
 	ctx := context.Background()
 	req := Request{Owner: 1, Cwd: t.TempDir(), Prompt: "hi"}
-	a, err := m.open(ctx, req, "", false)
+	a, err := m.open(ctx, req, "", m.resolve(req))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.open(ctx, req, "", false); !errors.Is(err, ErrTooManySessions) {
+	if _, err := m.open(ctx, req, "", m.resolve(req)); !errors.Is(err, ErrTooManySessions) {
 		t.Fatalf("err = %v, want ErrTooManySessions", err)
 	}
 	m.drop(a)
-	b, err := m.open(ctx, req, "", false)
+	b, err := m.open(ctx, req, "", m.resolve(req))
 	if err != nil {
 		t.Fatalf("slot not released after drop: %v", err)
 	}

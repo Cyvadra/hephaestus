@@ -59,24 +59,40 @@ type Config struct {
 	AllowedTools []string
 }
 
-// Request describes one turn.
+// Mode is what a session does with a turn.
+type Mode string
+
+const (
+	// ModePlan researches and proposes a plan without changing anything.
+	ModePlan Mode = "plan"
+	// ModeExecute does the work.
+	ModeExecute Mode = "execute"
+)
+
+// Request describes one turn. Mode, Effort and Model belong to the session:
+// a value given here is remembered for its later turns.
 type Request struct {
 	// Owner scopes control operations to the calling hephaestus session.
 	Owner uint
 	// Cwd is the absolute working directory of the Claude Code session.
 	Cwd    string
 	Prompt string
-	// Mode is the permission mode; empty means default.
-	Mode  types.PermissionMode
+	// Mode is the session mode. Empty keeps the session's mode, or
+	// ModeExecute for a new session.
+	Mode Mode
+	// Model is the model of a new session; empty uses Config.Model. A
+	// session keeps the model it started with.
 	Model string
-	// Effort is the thinking effort level. Empty resolves to EffortLow, or
-	// EffortMedium when the effective permission mode is plan.
+	// Effort is the thinking effort level. Empty keeps the effort set
+	// earlier in the session; when none was ever set it is EffortLow, or
+	// EffortMedium in plan mode.
 	Effort types.EffortLevel
-	// SessionID is the session to resume (Run) or continue (Continue).
+	// SessionID is the session to continue. Run ignores it.
 	SessionID string
-	// Fork makes Run start a new session branching from SessionID.
-	Fork bool
-	// SkipPermissions runs the CLI with --dangerously-skip-permissions.
+	// SkipPermissions lets execute turns run with
+	// --dangerously-skip-permissions (bypassPermissions); otherwise they run
+	// in acceptEdits. It is decided per call and never remembered, and it
+	// never applies in plan mode.
 	SkipPermissions bool
 	// OnProgress receives streamed assistant text.
 	OnProgress func(string)
@@ -92,6 +108,9 @@ type TurnResult struct {
 	CostUSD     float64
 	NumTurns    int
 	IsError     bool
+	// Mode and Effort are what the turn ran with.
+	Mode   Mode
+	Effort types.EffortLevel
 	// PermissionsSkipped reports that the session runs with
 	// --dangerously-skip-permissions.
 	PermissionsSkipped bool
@@ -108,15 +127,46 @@ type SessionInfo struct {
 	Live         bool   `json:"live"`
 }
 
+// sessionSettings is what a session remembers between turns.
+type sessionSettings struct {
+	mode Mode
+	// effort is the explicitly requested effort; empty follows the mode.
+	effort types.EffortLevel
+	model  string
+}
+
+// effectiveEffort is the effort a turn runs with.
+func (st sessionSettings) effectiveEffort() types.EffortLevel {
+	if st.effort != "" {
+		return st.effort
+	}
+	if st.mode == ModePlan {
+		return types.EffortMedium
+	}
+	return types.EffortLow
+}
+
+// permissionMode maps a session mode onto the CLI's permission mode.
+func permissionMode(mode Mode, skip bool) types.PermissionMode {
+	switch {
+	case mode == ModePlan:
+		return types.PermissionModePlan
+	case skip:
+		return types.PermissionModeBypassPermissions
+	default:
+		return types.PermissionModeAcceptEdits
+	}
+}
+
 type session struct {
 	id     string
 	owner  uint
 	cwd    string
 	client *claude.Client
-	mode   types.PermissionMode
-	effort types.EffortLevel
-	model  string // launch model, kept so a restart does not fall back to the default
-	skip   bool
+	set    sessionSettings
+	perm   types.PermissionMode
+	effort types.EffortLevel // --effort the process was launched with
+	skip   bool              // launched with --dangerously-skip-permissions
 
 	mu       sync.Mutex // guards the fields below
 	closed   bool       // set by drop; a closed session is never registered
@@ -139,8 +189,15 @@ type Manager struct {
 	mu       sync.Mutex
 	sessions map[string]*session
 	owners   map[string]uint
+	// settings remembers each session's mode, effort and model, so they
+	// outlive the CLI process (idle eviction, Stop, restarts for a flag
+	// change). It is not persisted across a restart of this process.
+	settings map[string]sessionSettings
+	// settingsUsed is when each settings entry was last written; the janitor
+	// forgets entries of sessions that are not live after settingsTTL.
+	settingsUsed map[string]time.Time
 	// starting holds processes that are connected or connecting but not yet in
-	// sessions (fresh and forked sessions until their first turn ends). They
+	// sessions (fresh sessions until their first turn ends). They
 	// count toward MaxSessions and are closed by Close.
 	starting map[*session]struct{}
 	// reserved holds session ids with a continuation in flight.
@@ -171,30 +228,29 @@ func NewManager(cfg Config) (*Manager, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Manager{
-		cfg:      cfg,
-		store:    store,
-		ctx:      ctx,
-		cancel:   cancel,
-		sessions: map[string]*session{},
-		owners:   map[string]uint{},
-		starting: map[*session]struct{}{},
-		reserved: map[string]struct{}{},
+		cfg:          cfg,
+		store:        store,
+		ctx:          ctx,
+		cancel:       cancel,
+		sessions:     map[string]*session{},
+		owners:       map[string]uint{},
+		settings:     map[string]sessionSettings{},
+		settingsUsed: map[string]time.Time{},
+		starting:     map[*session]struct{}{},
+		reserved:     map[string]struct{}{},
 	}
 	m.wg.Add(1)
 	go m.janitor()
 	return m, nil
 }
 
-// Run starts a new session, or resumes or forks req.SessionID, and runs one
-// turn.
+// Run starts a new session and runs its first turn.
 func (m *Manager) Run(ctx context.Context, req Request) (*TurnResult, error) {
 	if strings.TrimSpace(req.Prompt) == "" {
 		return nil, errors.New("claudecode: prompt must be non-empty")
 	}
-	if req.SessionID != "" && !req.Fork {
-		return m.Continue(ctx, req)
-	}
-	s, err := m.open(ctx, req, req.SessionID, req.Fork)
+	req.SessionID = ""
+	s, err := m.open(ctx, req, "", m.resolve(req))
 	if err != nil {
 		return nil, err
 	}
@@ -221,22 +277,19 @@ func (m *Manager) Continue(ctx context.Context, req Request) (*TurnResult, error
 	if err != nil {
 		return nil, err
 	}
-	// Resolve the effective mode and effort before dropping anything: after a
-	// drop the live mode is gone, and req.Mode may be empty.
-	mode := effectiveMode(req, s)
-	effort := effectiveEffort(req, mode)
-	var prevModel string
-	if s != nil && (s.skip != req.SkipPermissions || s.effort != effort) {
+	set := m.resolve(req)
+	effort := set.effectiveEffort()
+	skip := set.mode == ModeExecute && req.SkipPermissions
+	if s != nil && (s.skip != skip || s.effort != effort) {
 		// --dangerously-skip-permissions and --effort are CLI flags: restart
-		// the process. Effort can differ solely because the effective mode
-		// changed, e.g. acceptEdits/low -> plan/medium.
+		// the process. Effort can differ solely because the mode changed,
+		// e.g. plan/medium -> execute/low.
 		s.mu.Lock()
 		busy := s.busy
 		s.mu.Unlock()
 		if busy {
 			return nil, ErrSessionBusy
 		}
-		prevModel = s.model
 		m.drop(s)
 		s = nil
 	}
@@ -244,21 +297,22 @@ func (m *Manager) Continue(ctx context.Context, req Request) (*TurnResult, error
 		if _, err := m.GetInfo(req.Cwd, req.SessionID); err != nil {
 			return nil, fmt.Errorf("%w: %s", ErrSessionNotFound, req.SessionID)
 		}
-		// Preserve the resolved mode across resume/restart.
-		reopen := req
-		reopen.Mode = mode
-		if reopen.Model == "" {
-			reopen.Model = prevModel
-		}
-		if s, err = m.open(ctx, reopen, req.SessionID, false); err != nil {
+		if s, err = m.open(ctx, req, req.SessionID, set); err != nil {
 			return nil, err
 		}
-	} else if mode != s.mode {
-		if err := s.client.SetPermissionMode(ctx, mode); err != nil {
-			return nil, fmt.Errorf("claudecode: set permission mode: %w", err)
+	} else {
+		if perm := permissionMode(set.mode, skip); perm != s.perm {
+			if err := s.client.SetPermissionMode(ctx, perm); err != nil {
+				return nil, fmt.Errorf("claudecode: set permission mode: %w", err)
+			}
+			s.perm = perm
 		}
-		s.mode = mode
+		s.set = set
 	}
+	// Remember the settings even if the turn then fails.
+	m.mu.Lock()
+	m.remember(req.SessionID, s.set)
+	m.mu.Unlock()
 	return m.finish(ctx, s, req)
 }
 
@@ -323,6 +377,9 @@ func (m *Manager) Fork(owner uint, cwd, sessionID, upToMessageID, title string) 
 	}
 	m.mu.Lock()
 	m.owners[res.SessionID] = owner
+	if set, ok := m.settings[sessionID]; ok {
+		m.remember(res.SessionID, set)
+	}
 	m.mu.Unlock()
 	return res.SessionID, nil
 }
@@ -383,36 +440,35 @@ func (m *Manager) lookup(req Request) (*session, error) {
 	return s, nil
 }
 
-// effectiveMode is the mode a turn will actually run in: explicit request
-// mode, then the live session's mode, then the default.
-func effectiveMode(req Request, live *session) types.PermissionMode {
+// resolve merges a request with what its session remembers: an explicit
+// mode or effort wins and becomes the session's; the model is fixed once the
+// session exists.
+func (m *Manager) resolve(req Request) sessionSettings {
+	m.mu.Lock()
+	set := m.settings[req.SessionID]
+	m.mu.Unlock()
 	if req.Mode != "" {
-		return req.Mode
+		set.mode = req.Mode
 	}
-	if live != nil {
-		// Bypass is only inherited while this request still skips permissions.
-		if live.mode == types.PermissionModeBypassPermissions && !req.SkipPermissions {
-			return types.PermissionModeDefault
-		}
-		return live.mode
+	if set.mode == "" {
+		// KNOWN TRADE-OFF: settings live only in memory. After a server
+		// restart, or once forgetStaleSettings drops the entry (7 days idle),
+		// a plan-mode session resumed without an explicit mode runs in
+		// execute mode. Accepted for now; fixing it means persisting the
+		// mode or requiring an explicit mode when resuming.
+		set.mode = ModeExecute
 	}
-	return types.PermissionModeDefault
-}
-
-// effectiveEffort resolves the effort a turn will run with. An explicit
-// request value wins; otherwise plan mode is medium and everything else low.
-func effectiveEffort(req Request, mode types.PermissionMode) types.EffortLevel {
 	if req.Effort != "" {
-		return req.Effort
+		set.effort = req.Effort
 	}
-	if mode == types.PermissionModePlan {
-		return types.EffortMedium
+	if set.model == "" {
+		set.model = req.Model
 	}
-	return types.EffortLow
+	return set
 }
 
-// open starts a CLI process for a new, resumed or forked session.
-func (m *Manager) open(ctx context.Context, req Request, resumeID string, fork bool) (*session, error) {
+// open starts a CLI process for a new session, or for resumeID.
+func (m *Manager) open(ctx context.Context, req Request, resumeID string, set sessionSettings) (*session, error) {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -422,13 +478,16 @@ func (m *Manager) open(ctx context.Context, req Request, resumeID string, fork b
 		m.mu.Unlock()
 		return nil, ErrTooManySessions
 	}
-	mode := effectiveMode(req, nil)
-	effort := effectiveEffort(req, mode)
-	model := req.Model
-	if model == "" {
-		model = m.cfg.Model
+	if set.model == "" {
+		set.model = m.cfg.Model
 	}
-	s := &session{owner: req.Owner, cwd: req.Cwd, mode: mode, effort: effort, model: model, skip: req.SkipPermissions, lastUsed: time.Now()}
+	model := set.model
+	effort := set.effectiveEffort()
+	// Plan mode never skips permissions: the plan is captured through the
+	// permission callback.
+	skip := set.mode == ModeExecute && req.SkipPermissions
+	mode := permissionMode(set.mode, skip)
+	s := &session{owner: req.Owner, cwd: req.Cwd, set: set, perm: mode, effort: effort, skip: skip, lastUsed: time.Now()}
 	// The slot is held until the session is registered or closed.
 	m.starting[s] = struct{}{}
 	m.mu.Unlock()
@@ -459,9 +518,9 @@ func (m *Manager) open(ctx context.Context, req Request, resumeID string, fork b
 		opts.WithAllowedTools(m.cfg.AllowedTools...)
 	}
 	if resumeID != "" {
-		opts.WithResume(resumeID).WithForkSession(fork)
+		opts.WithResume(resumeID)
 	}
-	if req.SkipPermissions {
+	if skip {
 		opts.WithAllowDangerouslySkipPermissions(true).WithDangerouslySkipPermissions(true)
 	} else {
 		opts.WithCanUseTool(s.canUseTool)
@@ -487,7 +546,7 @@ func (m *Manager) open(ctx context.Context, req Request, resumeID string, fork b
 		closeClient(s)
 		return nil, errors.New("claudecode: manager is closed")
 	}
-	if resumeID != "" && !fork {
+	if resumeID != "" {
 		if m.owners[resumeID] == 0 {
 			m.owners[resumeID] = req.Owner
 		}
@@ -522,7 +581,7 @@ func (s *session) canUseTool(_ context.Context, toolName string, input map[strin
 func (m *Manager) finish(ctx context.Context, s *session, req Request) (*TurnResult, error) {
 	res, err := m.turn(ctx, s, req)
 	if err != nil {
-		// A session still in starting (fresh or forked) was never registered,
+		// A session still in starting (a fresh one) was never registered,
 		// so nothing else can reach it: drop it to free its slot and process.
 		m.mu.Lock()
 		_, unregistered := m.starting[s]
@@ -534,6 +593,7 @@ func (m *Manager) finish(ctx context.Context, s *session, req Request) (*TurnRes
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.remember(res.SessionID, s.set)
 	s.mu.Lock()
 	dropped := s.closed
 	s.mu.Unlock()
@@ -579,7 +639,7 @@ func (m *Manager) turn(ctx context.Context, s *session, req Request) (*TurnResul
 		return nil, fmt.Errorf("claudecode: send prompt: %w", err)
 	}
 
-	res := &TurnResult{SessionID: s.id, PermissionsSkipped: s.skip}
+	res := &TurnResult{SessionID: s.id, Mode: s.set.mode, Effort: s.effort, PermissionsSkipped: s.skip}
 	var text strings.Builder
 	var final *string
 	for msg := range s.client.ReceiveResponse(turnCtx) {
@@ -687,11 +747,43 @@ func (m *Manager) janitor() {
 				}
 				s.mu.Unlock()
 			}
+			m.forgetStaleSettings(now)
 			m.mu.Unlock()
 			for _, s := range idle {
 				m.drop(s)
 			}
 		}
+	}
+}
+
+// settingsTTL is how long the settings of a session that is not live are kept.
+const settingsTTL = 7 * 24 * time.Hour
+
+// remember stores a session's settings. The caller holds m.mu.
+func (m *Manager) remember(id string, set sessionSettings) {
+	if m.settingsUsed == nil {
+		m.settingsUsed = map[string]time.Time{}
+	}
+	m.settings[id] = set
+	m.settingsUsed[id] = time.Now()
+}
+
+// forgetStaleSettings drops settings of sessions that are neither live nor
+// reserved and were last written more than settingsTTL ago. The caller holds
+// m.mu.
+func (m *Manager) forgetStaleSettings(now time.Time) {
+	for id, used := range m.settingsUsed {
+		if now.Sub(used) < settingsTTL {
+			continue
+		}
+		if _, live := m.sessions[id]; live {
+			continue
+		}
+		if _, busy := m.reserved[id]; busy {
+			continue
+		}
+		delete(m.settings, id)
+		delete(m.settingsUsed, id)
 	}
 }
 

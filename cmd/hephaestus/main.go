@@ -207,6 +207,8 @@ func main() {
 		Enabled:              cfg.ClaudeCodeEnabled,
 		Access:               fileAccess,
 		AllowSkipPermissions: cfg.ClaudeCodeAllowSkipPermissions,
+		Models:               cfg.ClaudeCodeModels,
+		DefaultModel:         cfg.ClaudeCodeModel,
 	}) {
 		toolReg.Register(tool)
 	}

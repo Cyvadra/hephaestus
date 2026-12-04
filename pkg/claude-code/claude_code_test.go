@@ -121,7 +121,7 @@ func TestRunThenContinueReusesLiveSession(t *testing.T) {
 	ctx := context.Background()
 	cwd := t.TempDir()
 
-	res, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hello", Mode: types.PermissionModeAcceptEdits})
+	res, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hello", Mode: ModeExecute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestRunThenContinueReusesLiveSession(t *testing.T) {
 
 	// Changing the mode in-band is not a CLI flag change, so the process is
 	// reused; passing the current effort keeps it that way.
-	res, err = m.Continue(ctx, Request{Owner: 1, Cwd: cwd, SessionID: "sess-1", Prompt: "again", Mode: types.PermissionModePlan, Effort: types.EffortLow})
+	res, err = m.Continue(ctx, Request{Owner: 1, Cwd: cwd, SessionID: "sess-1", Prompt: "again", Mode: ModePlan, Effort: types.EffortLow})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,8 +179,8 @@ func TestEffortDefaults(t *testing.T) {
 		want string
 	}{
 		{name: "default", req: Request{Prompt: "hi"}, want: "--effort low"},
-		{name: "plan", req: Request{Prompt: "hi", Mode: types.PermissionModePlan}, want: "--effort medium"},
-		{name: "plan explicit", req: Request{Prompt: "hi", Mode: types.PermissionModePlan, Effort: types.EffortHigh}, want: "--effort high"},
+		{name: "plan", req: Request{Prompt: "hi", Mode: ModePlan}, want: "--effort medium"},
+		{name: "plan explicit", req: Request{Prompt: "hi", Mode: ModePlan, Effort: types.EffortHigh}, want: "--effort high"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -203,7 +203,7 @@ func TestContinueRestartsOnEffortChange(t *testing.T) {
 	ctx := context.Background()
 	cwd := t.TempDir()
 
-	res, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hi", Mode: types.PermissionModeAcceptEdits})
+	res, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hi", Mode: ModeExecute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,6 +230,15 @@ func TestContinueRestartsOnEffortChange(t *testing.T) {
 	if got := resultPID(t, res.Text); got != pid {
 		t.Fatalf("pid changed %d -> %d, want no restart for unchanged effort", pid, got)
 	}
+
+	// An explicit effort belongs to the session: omitting it keeps it.
+	res, err = m.Continue(ctx, Request{Owner: 1, Cwd: cwd, SessionID: res.SessionID, Prompt: "more"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resultPID(t, res.Text); got != pid || res.Effort != types.EffortHigh {
+		t.Fatalf("pid %d -> %d, effort %q; want high effort kept without a restart", pid, got, res.Effort)
+	}
 }
 
 func TestContinueOmittedEffortUsesEffectiveMode(t *testing.T) {
@@ -237,7 +246,7 @@ func TestContinueOmittedEffortUsesEffectiveMode(t *testing.T) {
 	ctx := context.Background()
 	cwd := t.TempDir()
 
-	res, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hi", Mode: types.PermissionModePlan})
+	res, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hi", Mode: ModePlan})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,14 +262,27 @@ func TestContinueOmittedEffortUsesEffectiveMode(t *testing.T) {
 	if got := resultPID(t, res.Text); got != pid {
 		t.Fatalf("pid changed %d -> %d, want reuse for plan/medium", pid, got)
 	}
+	if res.Mode != ModePlan || res.Effort != types.EffortMedium {
+		t.Fatalf("mode %q effort %q, want the session to stay in plan/medium", res.Mode, res.Effort)
+	}
+
+	// Leaving plan mode takes an explicit mode; effort then follows it.
+	seedSession(t, m, cwd, res.SessionID)
+	res, err = m.Continue(ctx, Request{Owner: 1, Cwd: cwd, SessionID: res.SessionID, Prompt: "go", Mode: ModeExecute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Mode != ModeExecute || !strings.Contains(res.Text, "--permission-mode acceptEdits") || !strings.Contains(res.Text, "--effort low") {
+		t.Fatalf("execute result = %+v", res)
+	}
 }
 
-func TestContinueSkipRestartPreservesMode(t *testing.T) {
+func TestContinueRestartsOnSkipChange(t *testing.T) {
 	m := newTestManager(t)
 	ctx := context.Background()
 	cwd := t.TempDir()
 
-	res, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hi", Mode: types.PermissionModeAcceptEdits})
+	res, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hi", Mode: ModeExecute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,18 +296,20 @@ func TestContinueSkipRestartPreservesMode(t *testing.T) {
 	if got := resultPID(t, res.Text); got == pid {
 		t.Fatal("process reused, want restart on skip-permissions change")
 	}
-	if !strings.Contains(res.Text, "--permission-mode acceptEdits") || !strings.Contains(res.Text, "--dangerously-skip-permissions") {
-		t.Fatalf("restart text = %q, want preserved mode and skip flag", res.Text)
+	if !strings.Contains(res.Text, "--permission-mode bypassPermissions") || !strings.Contains(res.Text, "--dangerously-skip-permissions") {
+		t.Fatalf("restart text = %q, want bypass mode and skip flag", res.Text)
 	}
 }
 
 func TestPlanModeCapturesExitPlanMode(t *testing.T) {
 	m := newTestManager(t)
-	res, err := m.Run(context.Background(), Request{Owner: 1, Cwd: t.TempDir(), Prompt: "make a plan", Mode: types.PermissionModePlan})
+	// Plan mode never skips permissions, even when the call allows it: the
+	// plan is captured through the permission callback.
+	res, err := m.Run(context.Background(), Request{Owner: 1, Cwd: t.TempDir(), Prompt: "make a plan", Mode: ModePlan, SkipPermissions: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.PlanPending || res.Plan != "1. do it" {
+	if !res.PlanPending || res.Plan != "1. do it" || res.PermissionsSkipped {
 		t.Fatalf("result = %+v", res)
 	}
 }
@@ -346,5 +370,53 @@ func TestMaxSessions(t *testing.T) {
 	}
 	if _, err := m.Run(context.Background(), Request{Cwd: t.TempDir(), Prompt: "two"}); !errors.Is(err, ErrTooManySessions) {
 		t.Fatalf("err = %v, want ErrTooManySessions", err)
+	}
+}
+
+func TestSettingsSurviveStop(t *testing.T) {
+	m := newTestManager(t)
+	m.cfg.Model = "model-a"
+	ctx := context.Background()
+	cwd := t.TempDir()
+
+	res, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hi", Mode: ModePlan, Effort: types.EffortHigh, Model: "model-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedSession(t, m, cwd, res.SessionID)
+	if err := m.Stop(ctx, 1, cwd, res.SessionID); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err = m.Continue(ctx, Request{Owner: 1, Cwd: cwd, SessionID: res.SessionID, Prompt: "again", SkipPermissions: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"--permission-mode plan", "--effort high", "--model model-b"} {
+		if !strings.Contains(res.Text, want) {
+			t.Errorf("resumed args = %q, want %q", res.Text, want)
+		}
+	}
+	if res.PermissionsSkipped || res.Mode != ModePlan || res.Effort != types.EffortHigh {
+		t.Fatalf("resumed result = %+v", res)
+	}
+}
+
+func TestForkCopiesSettings(t *testing.T) {
+	m := newTestManager(t)
+	ctx := context.Background()
+	cwd := t.TempDir()
+
+	res, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hi", Mode: ModePlan, Effort: types.EffortHigh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedSession(t, m, cwd, res.SessionID)
+	forked, err := m.Fork(1, cwd, res.SessionID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := m.settings[forked], m.settings[res.SessionID]; got != want || got.mode != ModePlan || got.effort != types.EffortHigh {
+		t.Fatalf("fork settings = %+v, want %+v", got, want)
 	}
 }

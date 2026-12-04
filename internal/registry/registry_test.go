@@ -126,7 +126,7 @@ func TestLoad_RepositoryConfigExamples(t *testing.T) {
 		"spawn":             true, "fork": true, "await": true,
 		"subagent_list": true, "subagent_status": true, "subagent_steer": true, "subagent_stop": true,
 		"claude_code_run": true, "claude_code_continue": true, "claude_code_sessions": true,
-		"claude_code_session_get": true, "claude_code_fork": true, "claude_code_stop": true,
+		"claude_code_session_get": true, "claude_code_fork": true, "claude_code_stop": true, "claude_code_models": true,
 	}
 	if err := reg.Validate(knownTools, map[string]bool{"environment": true, "metaphysics": true}); err != nil {
 		t.Fatalf("Validate repository config: %v", err)

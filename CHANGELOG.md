@@ -22,7 +22,9 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 - `POST /sessions` 接受 `auto_approve`：可在会话创建时即开启「全部允许」，无需创建后再改一次。该策略与 `/interact auto-approve` 一样只属于当前服务进程。
 - 失控输出守卫：流式响应中检测模型退化（重复字符、重复短语或重复整句，且不返回 `finish_reason`），及时中止请求并截去重复片段，避免其被持久化并在下一轮回灌为上下文；被截断的消息以 `incomplete` 状态保留干净前缀，中止原因写入日志。作用于 content、reasoning 与工具调用参数三类通道，阈值由 `HEPHAESTUS_LLM_REPETITION_*` 与 `HEPHAESTUS_LLM_MAX_CHANNEL_BYTES` 配置，详见 README。
 - `HEPHAESTUS_CHATRUN_MAX_EVENT_BYTES`：单次对话运行可持久化的流式载荷上限，超出即取消运行，防止 `chat_run_events` 无限增长。
-- `claude_code_run` / `claude_code_continue` 新增可选 `effort` 参数（`low`/`medium`/`high`/`xhigh`/`max`）：未指定时默认 `low`，`plan` 模式默认 `medium`，显式取值优先。续跑时若生效的 effort 与进程启动时不同，会重启 CLI 进程并从磁盘恢复会话。
+- `claude_code_run` / `claude_code_continue` 新增可选 `effort` 参数（`low`/`medium`/`high`/`xhigh`/`max`）：未指定时默认 `low`，`plan` 模式默认 `medium`；显式取值会被 Claude Code 会话记住，后续回合沿用，直到再次指定。续跑时若生效的 effort 与进程启动时不同，会重启 CLI 进程并从磁盘恢复会话。
+- `claude_code_models` 工具与 `HEPHAESTUS_CLAUDE_CODE_MODELS`（逗号分隔）：列出可供 Claude Code 会话选用的模型名与默认模型。配置了列表后，`claude_code_run` 的 `model` 只接受列表内的名称。
+- `claude_code_run` / `claude_code_continue` 的结果新增 `mode` 与 `effort`，反映该回合实际使用的取值。
 
 ### Changed
 
@@ -35,6 +37,13 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 - **新建会话的思考强度与「联网」不再沿用上一个会话的取值**：选定 Concierge 后，思考强度取该 Identity 的默认值；「联网」按 Concierge 分别记住上次的选择（未选过时，跟随该 Concierge 是否默认启用 `web` 工具组），并在 Concierge 无法提供 web 工具时置灰。
 - 思考强度标签支持单击开关：处于「适度 / 深度 / 极度」任一时单击即关闭思考（回到「即答」），处于「即答」时单击开启到默认的「深度」；「适度」与「极度」仍由悬停菜单选择（英文界面档位名同步更正为 Max / High / Low / Direct）。
 - **授权改为两态开关**：高亮代表「全部允许」，未高亮代表「每次询问」，单击即切换；原先的「超时拒绝」后端并不支持，已连同会话内的 Project 偏好记忆一并删除。草稿阶段的「全部允许」随会话创建一并下发；生成进行中也可切换（`/interact` 命令在会话消息入口处理，不受进行中的运行影响）。
+
+- **`claude_code_*` 工具改为面向「业务方」调用者的精简接口（不兼容）**：
+  - `mode` 只剩 `plan` 与 `execute`，原先的 `default` / `acceptEdits` / `bypassPermissions` 以及 `dangerously_skip_permissions` 参数已移除。`execute` 是否跳过授权完全由运维配置决定：`HEPHAESTUS_CLAUDE_CODE_ALLOW_SKIP_PERMISSIONS=true`（或工作流运行）时为 `bypassPermissions`，否则为 `acceptEdits`。
+  - 模式、effort 与模型归属于 Claude Code 会话：续跑时省略即沿用。处于 `plan` 的会话会一直停留在 `plan`，直到显式传入 `mode=execute`（此前省略 `mode` 会直接退出 plan 并执行）。这些设置保存在服务进程内存中，进程重启后回到默认值。
+  - `claude_code_run` 只负责新建会话，移除 `resume_session_id` 与 `fork` 参数；续跑用 `claude_code_continue`，分支用 `claude_code_fork`（分支会继承原会话的设置）。
+  - `claude_code_session_get` 返回消息的纯文本（工具调用以 `[tool: 名称]` 标记），不再是 Go 结构的原始打印。
+  - 工具与参数描述重写：提示调用方说明目标、背景、约束与验收标准，把实现方式交给 Claude Code。
 
 ### Fixed
 

@@ -6,3 +6,4 @@ tools:
   - claude_code_session_get
   - claude_code_fork
   - claude_code_stop
+  - claude_code_models

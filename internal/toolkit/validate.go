@@ -77,9 +77,12 @@ func checkRequired(schema map[string]any, args map[string]any) error {
 }
 
 func allowsAdditional(schema map[string]any) bool {
+	// Unknown arguments are rejected unless a schema opts in with
+	// "additionalProperties": true (or a sub-schema), so a misspelled or
+	// removed argument fails instead of being silently ignored.
 	v, ok := schema["additionalProperties"]
 	if !ok {
-		return true
+		return false
 	}
 	b, ok := v.(bool)
 	if !ok {

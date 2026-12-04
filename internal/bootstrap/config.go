@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -69,11 +70,14 @@ type Config struct {
 	// Code CLI. ClaudeCodeEnabled defaults to false; skipping permissions
 	// (--dangerously-skip-permissions) additionally needs
 	// ClaudeCodeAllowSkipPermissions. ClaudeCodeSettings is an optional
-	// settings JSON file passed to the CLI with --settings.
+	// settings JSON file passed to the CLI with --settings. ClaudeCodeModels
+	// are the model names the claude_code_models tool offers; when set,
+	// claude_code_run accepts no others.
 	ClaudeCodeEnabled               bool
 	ClaudeCodeAllowSkipPermissions  bool
 	ClaudeCodeCLIPath               string
 	ClaudeCodeModel                 string
+	ClaudeCodeModels                []string
 	ClaudeCodeSettings              string
 	ClaudeCodeIdleTimeoutSeconds    int
 	ClaudeCodeMaxSessions           int
@@ -171,6 +175,7 @@ func Load() (*Config, error) {
 		ClaudeCodeAllowSkipPermissions:  env.bool("HEPHAESTUS_CLAUDE_CODE_ALLOW_SKIP_PERMISSIONS"),
 		ClaudeCodeCLIPath:               strings.TrimSpace(os.Getenv("HEPHAESTUS_CLAUDE_CODE_CLI_PATH")),
 		ClaudeCodeModel:                 strings.TrimSpace(os.Getenv("HEPHAESTUS_CLAUDE_CODE_MODEL")),
+		ClaudeCodeModels:                splitCommaSeparated(os.Getenv("HEPHAESTUS_CLAUDE_CODE_MODELS")),
 		ClaudeCodeSettings:              claudeCodeSettings,
 		ClaudeCodeIdleTimeoutSeconds:    env.int("HEPHAESTUS_CLAUDE_CODE_IDLE_TIMEOUT_SECONDS", 900),
 		ClaudeCodeMaxSessions:           env.int("HEPHAESTUS_CLAUDE_CODE_MAX_SESSIONS", 8),
@@ -270,6 +275,9 @@ func Load() (*Config, error) {
 	}
 	if cfg.WebFetchProvider == "deepseek" && cfg.DeepSeekAPIKey == "" {
 		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_DEEPSEEK_API_KEY is required when web fetch provider is deepseek")
+	}
+	if cfg.ClaudeCodeModel != "" && len(cfg.ClaudeCodeModels) > 0 && !slices.Contains(cfg.ClaudeCodeModels, cfg.ClaudeCodeModel) {
+		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_CLAUDE_CODE_MODEL %q must be one of HEPHAESTUS_CLAUDE_CODE_MODELS", cfg.ClaudeCodeModel)
 	}
 	if cfg.ShellBackend != "local" && cfg.ShellBackend != "ssh" {
 		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_SHELL_BACKEND must be local or ssh")

@@ -116,3 +116,15 @@ func TestRegistryExpandSkipsUnavailableTools(t *testing.T) {
 		t.Fatalf("expected unavailable tool to be omitted, got %d", len(tools))
 	}
 }
+
+func TestRunTool_RejectsUnknownArgument(t *testing.T) {
+	called := false
+	tool := fixedSchemaTool{execute: func(context.Context, map[string]any) *ToolResult {
+		called = true
+		return &ToolResult{}
+	}}
+	res := RunTool(context.Background(), tool, map[string]any{"text": "x", "txet": "y"})
+	if !res.IsError || called {
+		t.Fatalf("unknown argument accepted: %+v, called=%v", res, called)
+	}
+}

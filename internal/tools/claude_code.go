@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -36,9 +37,17 @@ type ClaudeCodeConfig struct {
 	Enabled bool
 	// Access bounds which absolute directories the tools may be pointed at.
 	Access FileAccessConfig
-	// AllowSkipPermissions permits --dangerously-skip-permissions. Runs
-	// under toolkit.WithAutoApprove (workflow steps) are always permitted.
+	// AllowSkipPermissions makes execute turns run with
+	// --dangerously-skip-permissions; otherwise they run in acceptEdits and
+	// tools needing approval are denied. Runs under toolkit.WithAutoApprove
+	// (workflow steps) always skip.
 	AllowSkipPermissions bool
+	// Models are the model names offered to the LLM by claude_code_models.
+	// When non-empty, claude_code_run rejects any other name.
+	Models []string
+	// DefaultModel is the model used when a run names none; empty means the
+	// CLI's own default.
+	DefaultModel string
 	// MaxChars truncates text returned to the LLM. Default 20000.
 	MaxChars int
 }
@@ -50,9 +59,11 @@ type claudeCodeTool struct {
 	properties  map[string]any
 	required    []string
 	audited     bool
-	config      ClaudeCodeConfig
-	service     ClaudeCodeService
-	run         func(t *claudeCodeTool, ctx context.Context, args map[string]any, cwd string) *toolkit.ToolResult
+	// noPath marks a tool that does not work in a directory.
+	noPath  bool
+	config  ClaudeCodeConfig
+	service ClaudeCodeService
+	run     func(t *claudeCodeTool, ctx context.Context, args map[string]any, cwd string) *toolkit.ToolResult
 }
 
 func (t *claudeCodeTool) Name() string        { return t.name }
@@ -62,20 +73,31 @@ func (t *claudeCodeTool) Available() bool     { return t.config.Enabled && t.ser
 func (t *claudeCodeTool) Delegating()         {}
 
 func (t *claudeCodeTool) Parameters() map[string]any {
-	props := map[string]any{"path": claudeCodePathParam}
+	props := map[string]any{}
+	required := []string{}
+	if !t.noPath {
+		props["path"] = claudeCodePathParam
+		required = append(required, "path")
+	}
 	for k, v := range t.properties {
 		props[k] = v
 	}
 	return map[string]any{
 		"type":       "object",
 		"properties": props,
-		"required":   append([]string{"path"}, t.required...),
+		"required":   append(required, t.required...),
+		// Unknown arguments, including ones removed from earlier versions,
+		// are rejected by toolkit validation instead of silently ignored.
+		"additionalProperties": false,
 	}
 }
 
 func (t *claudeCodeTool) Execute(ctx context.Context, args map[string]any) *toolkit.ToolResult {
 	if t.service == nil {
 		return toolkit.ErrorResult(t.name + ": Claude Code is not enabled")
+	}
+	if t.noPath {
+		return t.run(t, ctx, args, "")
 	}
 	cwd, err := claudeCodePath(ctx, args, t.config.Access)
 	if err != nil {
@@ -113,11 +135,9 @@ func claudeCodePath(ctx context.Context, args map[string]any, access FileAccessC
 	return resolved, nil
 }
 
-var claudeCodeModes = map[string]types.PermissionMode{
-	"default":           types.PermissionModeDefault,
-	"plan":              types.PermissionModePlan,
-	"acceptEdits":       types.PermissionModeAcceptEdits,
-	"bypassPermissions": types.PermissionModeBypassPermissions,
+var claudeCodeModes = map[string]claudecode.Mode{
+	"plan":    claudecode.ModePlan,
+	"execute": claudecode.ModeExecute,
 }
 
 var claudeCodeEfforts = map[string]types.EffortLevel{
@@ -128,25 +148,20 @@ var claudeCodeEfforts = map[string]types.EffortLevel{
 	"max":    types.EffortMax,
 }
 
-// turnArgs parses the mode, effort and skip-permissions arguments shared by
-// run and continue, enforcing the skip-permissions gate.
+// turnArgs parses the arguments shared by run and continue. An omitted mode
+// or effort is left empty so the session keeps its own.
 func (t *claudeCodeTool) turnArgs(ctx context.Context, args map[string]any, cwd string) (claudecode.Request, error) {
 	req := claudecode.Request{Cwd: cwd}
 	req.Owner, _ = toolkit.SessionIDFromContext(ctx)
 	req.Prompt, _ = args["prompt"].(string)
-	req.Model, _ = args["model"].(string)
 	req.SessionID, _ = args["session_id"].(string)
-	if id, _ := args["resume_session_id"].(string); id != "" {
-		req.SessionID = id
-	}
-	req.Fork, _ = args["fork"].(bool)
 	if strings.TrimSpace(req.Prompt) == "" {
 		return req, errors.New("prompt is required")
 	}
 	if name, _ := args["mode"].(string); name != "" {
 		mode, ok := claudeCodeModes[name]
 		if !ok {
-			return req, fmt.Errorf("mode must be one of default, plan, acceptEdits, bypassPermissions; got %q", name)
+			return req, fmt.Errorf("mode must be one of plan, execute; got %q", name)
 		}
 		req.Mode = mode
 	}
@@ -157,21 +172,93 @@ func (t *claudeCodeTool) turnArgs(ctx context.Context, args map[string]any, cwd 
 		}
 		req.Effort = effort
 	}
-	skip, _ := args["dangerously_skip_permissions"].(bool)
-	req.SkipPermissions = skip || req.Mode == types.PermissionModeBypassPermissions
-	if req.SkipPermissions {
-		if req.Mode == types.PermissionModePlan {
-			return req, errors.New("plan mode cannot be combined with skipping permissions")
-		}
-		if !t.config.AllowSkipPermissions && !toolkit.AutoApproveFromContext(ctx) {
-			return req, errors.New("skipping permissions is disabled (set HEPHAESTUS_CLAUDE_CODE_ALLOW_SKIP_PERMISSIONS=true to allow it)")
-		}
-		if req.Mode == types.PermissionModeBypassPermissions || req.Mode == "" {
-			req.Mode = types.PermissionModeBypassPermissions
-		}
-	}
+	// What execute may do is the operator's decision, made on every call.
+	req.SkipPermissions = t.config.AllowSkipPermissions || toolkit.AutoApproveFromContext(ctx)
 	req.OnProgress = func(chunk string) { toolkit.ReportOutput(ctx, chunk) }
 	return req, nil
+}
+
+// model validates the optional model argument against the configured list.
+func (t *claudeCodeTool) model(args map[string]any) (string, error) {
+	name, _ := args["model"].(string)
+	name = strings.TrimSpace(name)
+	if name == "" || len(t.config.Models) == 0 {
+		return name, nil
+	}
+	for _, known := range t.config.Models {
+		if name == known {
+			return name, nil
+		}
+	}
+	return "", fmt.Errorf("unknown model %q; call claude_code_models for the available names", name)
+}
+
+// claudeCodeMessageText renders a transcript message as plain text: text
+// blocks as they are, tool calls and results as short markers.
+func claudeCodeMessageText(message any) string {
+	m, ok := message.(map[string]any)
+	if !ok {
+		if s, ok := message.(string); ok {
+			return s
+		}
+		if message == nil {
+			return ""
+		}
+		// Unknown shape: round-trip through JSON so a struct or typed map
+		// still yields its content instead of an empty string.
+		raw, err := json.Marshal(message)
+		if err != nil {
+			return fmt.Sprint(message)
+		}
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return string(raw)
+		}
+	}
+	switch content := m["content"].(type) {
+	case string:
+		return content
+	case []any:
+		var parts []string
+		for _, item := range content {
+			block, _ := item.(map[string]any)
+			switch block["type"] {
+			case "text":
+				if text, _ := block["text"].(string); text != "" {
+					parts = append(parts, text)
+				}
+			case "tool_use":
+				name, _ := block["name"].(string)
+				parts = append(parts, "[tool: "+name+"]")
+			case "tool_result":
+				if text := claudeCodeToolResultText(block["content"]); text != "" {
+					parts = append(parts, "[tool result]\n"+text)
+				} else {
+					parts = append(parts, "[tool result]")
+				}
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	return ""
+}
+
+// claudeCodeToolResultText extracts the text of a tool_result block's
+// content, which is either a string or a list of text blocks.
+func claudeCodeToolResultText(content any) string {
+	switch c := content.(type) {
+	case string:
+		return c
+	case []any:
+		var parts []string
+		for _, item := range c {
+			block, _ := item.(map[string]any)
+			if text, _ := block["text"].(string); text != "" {
+				parts = append(parts, text)
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	return ""
 }
 
 type claudeCodeTurnJSON struct {
@@ -182,6 +269,8 @@ type claudeCodeTurnJSON struct {
 	CostUSD            float64  `json:"cost_usd"`
 	NumTurns           int      `json:"num_turns"`
 	IsError            bool     `json:"is_error,omitempty"`
+	Mode               string   `json:"mode,omitempty"`
+	Effort             string   `json:"effort,omitempty"`
 	PermissionsSkipped bool     `json:"permissions_skipped,omitempty"`
 	DeniedTools        []string `json:"denied_tools,omitempty"`
 	Next               string   `json:"next,omitempty"`
@@ -199,14 +288,16 @@ func (t *claudeCodeTool) turnResult(res *claudecode.TurnResult, err error) *tool
 		CostUSD:            res.CostUSD,
 		NumTurns:           res.NumTurns,
 		IsError:            res.IsError,
+		Mode:               string(res.Mode),
+		Effort:             string(res.Effort),
 		PermissionsSkipped: res.PermissionsSkipped,
 		DeniedTools:        res.Denied,
 	}
 	switch {
 	case res.PlanPending:
-		out.Next = "Review the plan. To approve it, call claude_code_continue with the same path and session_id, mode=acceptEdits and a prompt such as \"Proceed with the plan.\" To revise it, continue with mode=plan and your feedback."
+		out.Next = "Review the plan. To approve it, call claude_code_continue with the same path and session_id, mode=execute and a prompt such as \"Proceed with the plan.\" To revise it, continue with your feedback; the session stays in plan mode."
 	case len(res.Denied) > 0:
-		out.Next = "Some tools were denied because no human could approve them. Retry with mode=acceptEdits, or with dangerously_skip_permissions if that is enabled."
+		out.Next = "Some tools were denied because they need approval and no human is present to give it. Retrying will not help: continue with a prompt that avoids them, or report that the operator must allow them."
 	}
 	result := jsonResult(t.name, out)
 	result.IsError = res.IsError
@@ -228,19 +319,15 @@ func (t *claudeCodeTool) truncate(s string) string {
 var (
 	claudeCodeModeParam = map[string]any{
 		"type":        "string",
-		"enum":        []string{"default", "plan", "acceptEdits", "bypassPermissions"},
-		"description": "Permission mode. plan: research and propose a plan without editing (the plan is returned for your review). acceptEdits: edit files freely. default: ask for everything (non-read tools are denied unattended). bypassPermissions is the same as dangerously_skip_permissions.",
-	}
-	claudeCodeSkipParam = map[string]any{
-		"type":        "boolean",
-		"description": "Run with --dangerously-skip-permissions: Claude Code executes every tool without asking. Disabled unless the operator enabled it. Cannot be combined with mode=plan.",
+		"enum":        []string{"plan", "execute"},
+		"description": "plan: research and propose a plan without changing anything; the plan is returned for your review. execute: do the work. Defaults to execute for a new session and to the session's current mode on continue.",
 	}
 	claudeCodeEffortParam = map[string]any{
 		"type":        "string",
 		"enum":        []string{"low", "medium", "high", "xhigh", "max"},
-		"description": "Thinking effort. Defaults to low, or medium in plan mode; an explicit value always wins, including in plan mode. Changing it on continue restarts the session's CLI process.",
+		"description": "Thinking effort. Defaults to low (medium while planning), which suits most tasks; raise it for risky or ambiguous work. Once set, it applies to the rest of the session.",
 	}
-	claudeCodeSessionParam = map[string]any{"type": "string", "description": "Claude Code session id returned by claude_code_run."}
+	claudeCodeSessionParam = map[string]any{"type": "string", "description": "Claude Code session id, as returned by claude_code_run, claude_code_fork or claude_code_sessions."}
 )
 
 // NewClaudeCodeTools returns the claude_code_* tools backed by service.
@@ -250,33 +337,33 @@ func NewClaudeCodeTools(service ClaudeCodeService, config ClaudeCodeConfig) []to
 	}
 	return []toolkit.Tool{
 		mk("claude_code_run",
-			"Start a Claude Code session in a directory and run its first turn: a coding agent that can read, edit and run code. Use mode=plan to get a plan first; the plan is returned in `plan`. Returns a session_id for follow-up turns with claude_code_continue.",
+			"Hand a coding task to Claude Code, a coding agent that reads, edits and runs code in a directory. Starts a new session and runs its first turn. Use mode=plan to get a plan for review before anything is changed. Returns a session_id for follow-up turns with claude_code_continue.",
 			true,
 			map[string]any{
-				"prompt":                       map[string]any{"type": "string", "description": "The task for Claude Code."},
-				"mode":                         claudeCodeModeParam,
-				"effort":                       claudeCodeEffortParam,
-				"model":                        map[string]any{"type": "string", "description": "Optional model override."},
-				"resume_session_id":            map[string]any{"type": "string", "description": "Resume this earlier session instead of starting a new one."},
-				"fork":                         map[string]any{"type": "boolean", "description": "With resume_session_id: branch into a new session instead of appending."},
-				"dangerously_skip_permissions": claudeCodeSkipParam,
+				"prompt": map[string]any{"type": "string", "description": "The task. Claude Code sees none of your conversation, so state the goal and why it matters, who or what uses the result, known constraints, and how you will judge it done. Leave the choice of implementation to Claude Code."},
+				"mode":   claudeCodeModeParam,
+				"effort": claudeCodeEffortParam,
+				"model":  map[string]any{"type": "string", "description": "Model for this session. Omit to use the default; claude_code_models lists the available names."},
 			}, []string{"prompt"},
 			func(t *claudeCodeTool, ctx context.Context, args map[string]any, cwd string) *toolkit.ToolResult {
 				req, err := t.turnArgs(ctx, args, cwd)
+				if err == nil {
+					req.SessionID = ""
+					req.Model, err = t.model(args)
+				}
 				if err != nil {
 					return toolkit.ErrorResult(t.name + ": " + err.Error())
 				}
 				return t.turnResult(t.service.Run(ctx, req))
 			}),
 		mk("claude_code_continue",
-			"Send the next turn to an existing Claude Code session (multi-turn). To approve a plan returned by plan mode, continue with mode=acceptEdits.",
+			"Send the next turn to an existing Claude Code session. The session keeps its mode and effort unless you pass new ones; its model is fixed when the session is created. To approve a plan, continue with mode=execute; to revise it, continue with your feedback.",
 			true,
 			map[string]any{
-				"session_id":                   claudeCodeSessionParam,
-				"prompt":                       map[string]any{"type": "string", "description": "Follow-up message."},
-				"mode":                         claudeCodeModeParam,
-				"effort":                       claudeCodeEffortParam,
-				"dangerously_skip_permissions": claudeCodeSkipParam,
+				"session_id": claudeCodeSessionParam,
+				"prompt":     map[string]any{"type": "string", "description": "Follow-up message. Claude Code remembers this session but still sees none of your conversation; include any new background it needs."},
+				"mode":       claudeCodeModeParam,
+				"effort":     claudeCodeEffortParam,
 			}, []string{"session_id", "prompt"},
 			func(t *claudeCodeTool, ctx context.Context, args map[string]any, cwd string) *toolkit.ToolResult {
 				req, err := t.turnArgs(ctx, args, cwd)
@@ -338,17 +425,17 @@ func NewClaudeCodeTools(service ClaudeCodeService, config ClaudeCodeConfig) []to
 				}
 				out := make([]message, 0, len(msgs))
 				for _, m := range msgs {
-					out = append(out, message{UUID: m.UUID, Role: m.Type, Text: t.truncate(fmt.Sprint(m.Message))})
+					out = append(out, message{UUID: m.UUID, Role: m.Type, Text: t.truncate(claudeCodeMessageText(m.Message))})
 				}
 				return jsonResult(t.name, map[string]any{"session": info, "messages": out})
 			}),
 		mk("claude_code_fork",
-			"Copy a Claude Code session (optionally only up to a message) into a new session to explore an alternative. Continue it with claude_code_continue.",
+			"Copy a Claude Code session into a new one to explore an alternative without disturbing the original. The copy keeps the original's mode, effort and model. Continue it with claude_code_continue.",
 			false,
 			map[string]any{
 				"session_id":       claudeCodeSessionParam,
-				"up_to_message_id": map[string]any{"type": "string", "description": "Copy only up to and including this message uuid."},
-				"title":            map[string]any{"type": "string", "description": "Optional title for the new session."},
+				"up_to_message_id": map[string]any{"type": "string", "description": "Copy only up to and including this message uuid (see claude_code_session_get). Omit to copy the whole session."},
+				"title":            map[string]any{"type": "string", "description": "Title for the new session. Omit to leave it untitled."},
 			}, []string{"session_id"},
 			func(t *claudeCodeTool, ctx context.Context, args map[string]any, cwd string) *toolkit.ToolResult {
 				id, _ := args["session_id"].(string)
@@ -379,5 +466,23 @@ func NewClaudeCodeTools(service ClaudeCodeService, config ClaudeCodeConfig) []to
 				}
 				return jsonResult(t.name, map[string]any{"session_id": id, "stopped": true})
 			}),
+		func() toolkit.Tool {
+			tool := mk("claude_code_models",
+				"List the model names available to Claude Code sessions and the default one.",
+				false, map[string]any{}, nil,
+				func(t *claudeCodeTool, _ context.Context, _ map[string]any, _ string) *toolkit.ToolResult {
+					models := t.config.Models
+					if models == nil {
+						models = []string{}
+					}
+					out := map[string]any{"default": t.config.DefaultModel, "models": models}
+					if len(models) == 0 {
+						out["note"] = "No model list is configured. Omit model to use the default."
+					}
+					return jsonResult(t.name, out)
+				}).(*claudeCodeTool)
+			tool.noPath = true
+			return tool
+		}(),
 	}
 }

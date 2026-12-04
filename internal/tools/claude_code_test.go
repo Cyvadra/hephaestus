@@ -17,6 +17,7 @@ import (
 type fakeClaudeCode struct {
 	runReq, continueReq claudecode.Request
 	result              claudecode.TurnResult
+	messages            []types.SessionMessage
 }
 
 func (f *fakeClaudeCode) Run(_ context.Context, r claudecode.Request) (*claudecode.TurnResult, error) {
@@ -37,7 +38,7 @@ func (f *fakeClaudeCode) GetInfo(string, string) (*claudecode.SessionInfo, error
 	return &claudecode.SessionInfo{}, nil
 }
 func (f *fakeClaudeCode) Messages(string, string, int, int) ([]types.SessionMessage, error) {
-	return nil, nil
+	return f.messages, nil
 }
 func (f *fakeClaudeCode) Fork(uint, string, string, string, string) (string, error) {
 	return "new", nil
@@ -70,6 +71,9 @@ func TestClaudeCodeToolsRequireAbsolutePath(t *testing.T) {
 		"outside root": t.TempDir(),
 	}
 	for _, tool := range NewClaudeCodeTools(&fakeClaudeCode{}, cfg) {
+		if tool.Name() == "claude_code_models" {
+			continue
+		}
 		props := tool.Parameters()["required"].([]string)
 		if props[0] != "path" {
 			t.Errorf("%s: path is not required: %v", tool.Name(), props)
@@ -86,45 +90,148 @@ func TestClaudeCodeToolsRequireAbsolutePath(t *testing.T) {
 	}
 }
 
-func TestClaudeCodeRunSkipPermissionsGate(t *testing.T) {
+// What execute may do is decided by the operator and the calling context,
+// never by the model.
+func TestClaudeCodeSkipPermissionsFollowsOperator(t *testing.T) {
 	dir := t.TempDir()
 	access := FileAccessConfig{SharedRoots: []string{dir}}
-	args := func(extra map[string]any) map[string]any {
-		m := map[string]any{"path": dir, "prompt": "do it"}
-		for k, v := range extra {
-			m[k] = v
-		}
-		return m
-	}
-
-	svc := &fakeClaudeCode{result: claudecode.TurnResult{SessionID: "s1", PermissionsSkipped: true}}
-	run := claudeCodeToolByName(t, svc, ClaudeCodeConfig{Access: access}, "claude_code_run")
-	if res := run.Execute(context.Background(), args(map[string]any{"dangerously_skip_permissions": true})); !res.IsError {
-		t.Fatal("skip permissions must be rejected when disabled")
-	}
-	if res := run.Execute(context.Background(), args(map[string]any{"mode": "bypassPermissions"})); !res.IsError {
-		t.Fatal("bypassPermissions must be rejected when disabled")
-	}
-
-	// Unattended workflow runs may skip permissions.
+	args := map[string]any{"path": dir, "prompt": "do it"}
 	auto := toolkit.WithAutoApprove(context.Background())
-	if res := run.Execute(auto, args(map[string]any{"dangerously_skip_permissions": true})); res.IsError {
-		t.Fatalf("auto-approve run rejected: %s", res.ForLLM)
+	cases := []struct {
+		name  string
+		ctx   context.Context
+		allow bool
+		want  bool
+	}{
+		{name: "disabled", ctx: context.Background()},
+		{name: "operator allows", ctx: context.Background(), allow: true, want: true},
+		{name: "workflow auto-approve", ctx: auto, want: true},
 	}
-	if !svc.runReq.SkipPermissions {
-		t.Fatal("SkipPermissions not forwarded")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &fakeClaudeCode{result: claudecode.TurnResult{SessionID: "s1"}}
+			run := claudeCodeToolByName(t, svc, ClaudeCodeConfig{Access: access, AllowSkipPermissions: tc.allow}, "claude_code_run")
+			if res := run.Execute(tc.ctx, args); res.IsError {
+				t.Fatal(res.ForLLM)
+			}
+			if svc.runReq.SkipPermissions != tc.want {
+				t.Fatalf("SkipPermissions = %v, want %v", svc.runReq.SkipPermissions, tc.want)
+			}
+		})
+	}
+}
+
+func TestClaudeCodeModeArgument(t *testing.T) {
+	dir := t.TempDir()
+	cfg := ClaudeCodeConfig{Access: FileAccessConfig{SharedRoots: []string{dir}}, AllowSkipPermissions: true}
+	svc := &fakeClaudeCode{result: claudecode.TurnResult{SessionID: "s1", Mode: claudecode.ModePlan, Effort: types.EffortMedium}}
+	cont := claudeCodeToolByName(t, svc, cfg, "claude_code_continue")
+	args := map[string]any{"path": dir, "session_id": "s1", "prompt": "what about X?"}
+
+	// An omitted mode is left for the session to decide.
+	res := cont.Execute(context.Background(), args)
+	if res.IsError {
+		t.Fatal(res.ForLLM)
+	}
+	if svc.continueReq.Mode != "" || svc.continueReq.SessionID != "s1" {
+		t.Fatalf("request = %+v, want empty mode", svc.continueReq)
+	}
+	if !strings.Contains(res.ForLLM, `"mode":"plan"`) || !strings.Contains(res.ForLLM, `"effort":"medium"`) {
+		t.Fatalf("result does not report mode and effort: %s", res.ForLLM)
 	}
 
-	enabled := claudeCodeToolByName(t, svc, ClaudeCodeConfig{Access: access, AllowSkipPermissions: true}, "claude_code_run")
-	res := enabled.Execute(context.Background(), args(map[string]any{"dangerously_skip_permissions": true}))
-	if res.IsError || !strings.Contains(res.ForLLM, `"permissions_skipped":true`) {
-		t.Fatalf("enabled run = %+v", res)
+	args["mode"] = "execute"
+	if res := cont.Execute(context.Background(), args); res.IsError || svc.continueReq.Mode != claudecode.ModeExecute {
+		t.Fatalf("execute: %s, request = %+v", res.ForLLM, svc.continueReq)
 	}
-	if svc.runReq.Mode != types.PermissionModeBypassPermissions {
-		t.Fatalf("mode = %q, want bypassPermissions", svc.runReq.Mode)
+	for _, old := range []string{"acceptEdits", "bypassPermissions", "default"} {
+		args["mode"] = old
+		if res := cont.Execute(context.Background(), args); !res.IsError {
+			t.Errorf("mode %q accepted", old)
+		}
 	}
-	if res := enabled.Execute(context.Background(), args(map[string]any{"dangerously_skip_permissions": true, "mode": "plan"})); !res.IsError {
-		t.Fatal("plan + skip permissions must be rejected")
+
+	// run always starts a new session.
+	run := claudeCodeToolByName(t, svc, cfg, "claude_code_run")
+	if res := run.Execute(context.Background(), map[string]any{"path": dir, "prompt": "x"}); res.IsError {
+		t.Fatal(res.ForLLM)
+	}
+	if svc.runReq.SessionID != "" {
+		t.Fatalf("run forwarded session id %q", svc.runReq.SessionID)
+	}
+}
+
+func TestClaudeCodeModels(t *testing.T) {
+	dir := t.TempDir()
+	access := FileAccessConfig{SharedRoots: []string{dir}}
+	svc := &fakeClaudeCode{result: claudecode.TurnResult{SessionID: "s1"}}
+	cfg := ClaudeCodeConfig{Access: access, Models: []string{"model-a", "model-b"}, DefaultModel: "model-a"}
+
+	models := claudeCodeToolByName(t, svc, cfg, "claude_code_models")
+	params := models.Parameters()
+	if props, _ := params["properties"].(map[string]any); len(props) != 0 {
+		t.Fatalf("models takes parameters: %v", props)
+	}
+	if required, _ := params["required"].([]string); len(required) != 0 {
+		t.Fatalf("models requires %v", required)
+	}
+	res := models.Execute(context.Background(), map[string]any{})
+	if res.IsError || !strings.Contains(res.ForLLM, `"default":"model-a"`) || !strings.Contains(res.ForLLM, `"models":["model-a","model-b"]`) {
+		t.Fatalf("models result = %s", res.ForLLM)
+	}
+
+	run := claudeCodeToolByName(t, svc, cfg, "claude_code_run")
+	args := map[string]any{"path": dir, "prompt": "x", "model": "model-b"}
+	if res := run.Execute(context.Background(), args); res.IsError || svc.runReq.Model != "model-b" {
+		t.Fatalf("listed model: %s, request = %+v", res.ForLLM, svc.runReq)
+	}
+	args["model"] = "model-z"
+	if res := run.Execute(context.Background(), args); !res.IsError || !strings.Contains(res.ForLLM, "claude_code_models") {
+		t.Fatalf("unlisted model: %s", res.ForLLM)
+	}
+
+	// Without a configured list any name passes through.
+	open := claudeCodeToolByName(t, svc, ClaudeCodeConfig{Access: access}, "claude_code_run")
+	if res := open.Execute(context.Background(), args); res.IsError || svc.runReq.Model != "model-z" {
+		t.Fatalf("unrestricted model: %s", res.ForLLM)
+	}
+	empty := claudeCodeToolByName(t, svc, ClaudeCodeConfig{Access: access}, "claude_code_models").Execute(context.Background(), nil)
+	if empty.IsError || !strings.Contains(empty.ForLLM, `"models":[]`) {
+		t.Fatalf("empty models result = %s", empty.ForLLM)
+	}
+}
+
+func TestClaudeCodeSessionGetReturnsText(t *testing.T) {
+	dir := t.TempDir()
+	svc := &fakeClaudeCode{messages: []types.SessionMessage{
+		{Type: "user", UUID: "u1", Message: map[string]any{"role": "user", "content": "fix the bug"}},
+		{Type: "assistant", UUID: "a1", Message: map[string]any{"role": "assistant", "content": []any{
+			map[string]any{"type": "text", "text": "Looking."},
+			map[string]any{"type": "tool_use", "name": "Read", "input": map[string]any{"file_path": "/x"}},
+		}}},
+		{Type: "user", UUID: "u2", Message: map[string]any{"role": "user", "content": []any{
+			map[string]any{"type": "tool_result", "content": "data"},
+		}}},
+	}}
+	get := claudeCodeToolByName(t, svc, ClaudeCodeConfig{Access: FileAccessConfig{SharedRoots: []string{dir}}}, "claude_code_session_get")
+	res := get.Execute(context.Background(), map[string]any{"path": dir, "session_id": "s1"})
+	if res.IsError {
+		t.Fatal(res.ForLLM)
+	}
+	var out struct {
+		Messages []struct{ Text string } `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(res.ForLLM), &out); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"fix the bug", "Looking.\n[tool: Read]", "[tool result]\ndata"}
+	if len(out.Messages) != len(want) {
+		t.Fatalf("messages = %+v", out.Messages)
+	}
+	for i, w := range want {
+		if out.Messages[i].Text != w {
+			t.Errorf("message %d = %q, want %q", i, out.Messages[i].Text, w)
+		}
 	}
 }
 
@@ -140,10 +247,10 @@ func TestClaudeCodeRunReturnsPlan(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.ForLLM), &out); err != nil {
 		t.Fatal(err)
 	}
-	if !out.PlanPending || out.Plan != "1. edit" || out.SessionID != "s1" || !strings.Contains(out.Next, "acceptEdits") {
+	if !out.PlanPending || out.Plan != "1. edit" || out.SessionID != "s1" || !strings.Contains(out.Next, "mode=execute") {
 		t.Fatalf("result = %+v", out)
 	}
-	if svc.runReq.Owner != 7 || svc.runReq.Mode != types.PermissionModePlan {
+	if svc.runReq.Owner != 7 || svc.runReq.Mode != claudecode.ModePlan {
 		t.Fatalf("request = %+v", svc.runReq)
 	}
 }
