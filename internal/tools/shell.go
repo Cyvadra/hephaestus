@@ -283,7 +283,12 @@ func (ShellTool) Parameters() map[string]any {
 			"type":        "string",
 			"description": "Execution directory. Defaults to the bound Project; shared temporary paths are also allowed.",
 		},
-		"timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 300},
+		"timeout_seconds": map[string]any{
+			"type":        "integer",
+			"minimum":     1,
+			"maximum":     900,
+			"description": "Maximum seconds to run the command (default 30). If the work needs more than 900 seconds, run it in a spawn or fork subagent instead when one is available.",
+		},
 	}}
 }
 func (t *ShellTool) Execute(ctx context.Context, args map[string]any) *toolkit.ToolResult {
@@ -339,11 +344,13 @@ func (t *ShellTool) run(ctx context.Context, args map[string]any) *toolkit.ToolR
 	}
 	timeout := t.timeout
 	if value, ok := args["timeout_seconds"].(float64); ok {
-		// Values outside the schema's 1..300 range fall back to the tool
-		// default rather than being clamped to the maximum: a tiny value must
-		// not silently become the most permissive timeout.
-		if value < 1 || value > 300 {
+		// A sub-1s value falls back to the tool default rather than becoming
+		// a near-instant timeout; values above the maximum are clamped so a
+		// request for a long wait never gets a shorter one.
+		if value < 1 {
 			timeout = t.timeout
+		} else if value > 900 {
+			timeout = 900 * time.Second
 		} else {
 			timeout = time.Duration(value) * time.Second
 		}

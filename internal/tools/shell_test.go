@@ -139,7 +139,7 @@ func TestStreamingOutputWriterDropsCarriageReturnProgressFromFinalOutput(t *test
 func TestShellToolTimeoutOutOfRangeFallsBackToDefault(t *testing.T) {
 	ctx, _ := projectTestContext(t)
 	tool := NewShellTool(true, 0)
-	// A sub-1s timeout_seconds is outside the schema's 1..300 range; it must
+	// A sub-1s timeout_seconds is outside the schema's 1..900 range; it must
 	// fall back to the tool default rather than clamping to the maximum, so
 	// the quick command still succeeds.
 	result := tool.Execute(ctx, map[string]any{"command": "printf hello", "timeout_seconds": 0.5})
@@ -402,6 +402,23 @@ func TestShellToolSchemaExposesOptionalConfirmation(t *testing.T) {
 		if _, ok := properties[removed]; ok {
 			t.Errorf("did not expect legacy %q parameter", removed)
 		}
+	}
+}
+
+func TestShellToolTimeoutSchemaAllowsFifteenMinutes(t *testing.T) {
+	properties, ok := NewShellTool(true, 0).Parameters()["properties"].(map[string]any)
+	if !ok {
+		t.Fatal("expected schema properties")
+	}
+	timeout, ok := properties["timeout_seconds"].(map[string]any)
+	if !ok {
+		t.Fatal("expected timeout_seconds schema")
+	}
+	if got := timeout["maximum"]; got != 900 {
+		t.Fatalf("timeout_seconds maximum = %v, want 900", got)
+	}
+	if description, _ := timeout["description"].(string); !strings.Contains(description, "subagent") {
+		t.Fatalf("timeout_seconds description should point at subagents above the limit, got %q", description)
 	}
 }
 
