@@ -35,11 +35,17 @@ func TestPrepareFormats(t *testing.T) {
 			var b bytes.Buffer
 			switch format {
 			case "png":
-				png.Encode(&b, src)
+				if err := png.Encode(&b, src); err != nil {
+					t.Fatal(err)
+				}
 			case "jpeg":
-				jpeg.Encode(&b, src, nil)
+				if err := jpeg.Encode(&b, src, nil); err != nil {
+					t.Fatal(err)
+				}
 			case "gif":
-				gif.Encode(&b, src, nil)
+				if err := gif.Encode(&b, src, nil); err != nil {
+					t.Fatal(err)
+				}
 			}
 			out, w, h, err := PrepareToolImage(&b)
 			if err != nil {
@@ -57,7 +63,9 @@ func TestPrepareFormats(t *testing.T) {
 func TestPrepareTransparencyAndFirstFrame(t *testing.T) {
 	transparent := image.NewNRGBA(image.Rect(0, 0, 2, 3))
 	var b bytes.Buffer
-	png.Encode(&b, transparent)
+	if err := png.Encode(&b, transparent); err != nil {
+		t.Fatal(err)
+	}
 	out, _, _, err := PrepareToolImage(&b)
 	if err != nil || out.MIME != "image/png" || out.Width != 2 || out.Height != 3 {
 		t.Fatalf("transparent output: %s %v", out.MIME, err)
@@ -90,7 +98,9 @@ func TestPrepareLimitsAndMalformed(t *testing.T) {
 	}
 	// A valid PNG header declaring a huge image must fail before full decode.
 	var b bytes.Buffer
-	png.Encode(&b, image.NewGray(image.Rect(0, 0, 1, 1)))
+	if err := png.Encode(&b, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
 	data := b.Bytes()
 	binary.BigEndian.PutUint32(data[16:20], 25000001)
 	binary.BigEndian.PutUint32(data[29:33], crc32.ChecksumIEEE(data[12:29]))
@@ -202,7 +212,9 @@ func TestPrepareAnimatedAndMalformedWebP(t *testing.T) {
 
 func TestValidateToolImage(t *testing.T) {
 	var b bytes.Buffer
-	png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 1, 1)))
+	if err := png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
 	good := ToolImage{Data: b.Bytes(), MIME: "image/png", Width: 1, Height: 1}
 	if err := good.Validate(); err != nil {
 		t.Fatal(err)

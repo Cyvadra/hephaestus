@@ -35,7 +35,7 @@ func TestLocalToolImagesPreserveModelAndBackend(t *testing.T) {
 				var officialCalls atomic.Int32
 				official := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == "/models" {
-						io.WriteString(w, `{"data":[{"id":"deepseek-flash"}]}`)
+						_, _ = io.WriteString(w, `{"data":[{"id":"deepseek-flash"}]}`)
 						return
 					}
 					officialCalls.Add(1)
@@ -45,7 +45,7 @@ func TestLocalToolImagesPreserveModelAndBackend(t *testing.T) {
 				var localCalls atomic.Int32
 				local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == "/models" {
-						io.WriteString(w, `{"data":[{"id":"local-vision"}]}`)
+						_, _ = io.WriteString(w, `{"data":[{"id":"local-vision"}]}`)
 						return
 					}
 					localCalls.Add(1)
@@ -76,10 +76,10 @@ func TestLocalToolImagesPreserveModelAndBackend(t *testing.T) {
 					}
 					if stream {
 						w.Header().Set("Content-Type", "text/event-stream")
-						io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+						_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 					} else {
 						w.Header().Set("Content-Type", "application/json")
-						io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+						_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
 					}
 				}))
 				defer local.Close()

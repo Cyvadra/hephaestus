@@ -20,7 +20,9 @@ import (
 
 func TestToolImageTransportAndHistory(t *testing.T) {
 	var b bytes.Buffer
-	png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 2, 3)))
+	if err := png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 2, 3))); err != nil {
+		t.Fatal(err)
+	}
 	img := media.ToolImage{Data: b.Bytes(), MIME: "image/png", Width: 2, Height: 3}
 	payload, _ := json.Marshal([]media.ToolImage{img})
 	for _, anthropic := range []bool{false, true} {
@@ -30,14 +32,14 @@ func TestToolImageTransportAndHistory(t *testing.T) {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					if r.URL.Path == "/models" {
-						io.WriteString(w, `{"data":[{"id":"deepseek-flash"}]}`)
+						_, _ = io.WriteString(w, `{"data":[{"id":"deepseek-flash"}]}`)
 						return
 					}
 					body, _ = io.ReadAll(r.Body)
 					if anthropic {
-						io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","model":"image-model","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+						_, _ = io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","model":"image-model","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
 					} else {
-						io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+						_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
 					}
 				}))
 				defer server.Close()

@@ -40,9 +40,13 @@ func TestViewImage(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "image.wrong")
 	var b bytes.Buffer
-	png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 3, 4)))
+	if err := png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 3, 4))); err != nil {
+		t.Fatal(err)
+	}
 	source := append([]byte(nil), b.Bytes()...)
-	os.WriteFile(path, source, 0600)
+	if err := os.WriteFile(path, source, 0600); err != nil {
+		t.Fatal(err)
+	}
 	ctx := toolkit.WithWorkspace(context.Background(), root)
 	tool := NewViewImageTool(true, FileAccessConfig{SharedRoots: []string{}})
 	result := tool.Execute(ctx, map[string]any{"path": "image.wrong"})
@@ -88,8 +92,12 @@ func TestViewImage(t *testing.T) {
 		}
 	}
 	other := filepath.Join(t.TempDir(), "outside.png")
-	os.WriteFile(other, source, 0600)
-	os.Symlink(other, filepath.Join(root, "escape"))
+	if err := os.WriteFile(other, source, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(root, "escape")); err != nil {
+		t.Fatal(err)
+	}
 	for _, path := range []string{other, "escape"} {
 		if r := tool.Execute(ctx, map[string]any{"path": path}); !r.IsError {
 			t.Fatal("accepted outside path")
