@@ -19,6 +19,7 @@ import { isTerminalSubagentStatus } from '../lib/subagentRuns'
 import { conciergeComposerOptions, composerReasoningEffort, rememberWebSearchPreference, sessionOptionOverrides, supportsWebSearch, webSearchSelectable, WEB_TOOL_GROUP, type AuthorizationMode } from '../lib/composerOptions'
 import { useStickToBottom } from '../lib/useStickToBottom'
 import { adjacentUserMessage } from '../lib/userMessageNavigation'
+import { optimisticMessageRedundant, sendOwnsSession } from '../lib/optimisticMessage'
 import i18n from '../i18n'
 
 const WIDE_CHAT_HISTORY_STORAGE_KEY = 'hephaestus.wideChatHistory'
@@ -180,6 +181,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   const runControlRef = useRef<{ controller: AbortController; runId: number | null; stop: boolean } | null>(null)
   const discoveryWakeRef = useRef<(() => void) | null>(null)
   const historyRequestRef = useRef(0)
+  const acceptedInputIdRef = useRef<number | null>(null)
   const branchRevisionRef = useRef(0)
   const selectedBranchRef = useRef(false)
   const streamAbortRef = useRef<AbortController | null>(null)
@@ -230,6 +232,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     setStreamingText('')
     setStreamingActivities([])
     setOptimisticUserMessage(null)
+    acceptedInputIdRef.current = null
   }, [])
 
   useLayoutEffect(() => {
@@ -306,7 +309,11 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     setActiveSession(h.session)
     setActiveSubagentRun(run)
     setMessages(h.messages)
-    setOptimisticUserMessage(message => message != null && h.messages.some(stored => stored.ID === message.ID) ? null : message)
+    // Read at commit time: the run can be acknowledged while this request is in
+    // flight, so a stale response must not retire the bubble early and a fresh
+    // one must retire it even if the id swap has not been applied yet.
+    const acceptedInputId = acceptedInputIdRef.current
+    setOptimisticUserMessage(message => optimisticMessageRedundant(message, h.messages, acceptedInputId) ? null : message)
     if (!preserveBranch || !selectedBranchRef.current) setLocalLeafId(h.session.ActiveLeafMessageID)
     if (syncAuthorization) setAuthorizationMode(h.auto_approve ? 'allowAll' : 'askEachTime')
     const owner = `session:${targetSessionId}`
@@ -346,7 +353,11 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     if (resolvedSessionId == null) {
       setMessages([])
       setLocalLeafId(null)
-    } else {
+    } else if (!sendOwnsSession(streamAbortRef.current != null, streamSessionRef.current, resolvedSessionId)) {
+      // A new session's first message changes resolvedSessionId while its send
+      // is starting. Loading history here can render the persisted user message
+      // before the acknowledgement retires the optimistic bubble; the send's
+      // acceptance and settle paths already refresh history.
       void loadHistory(resolvedSessionId, controller.signal).catch((cause: unknown) => {
         if (!controller.signal.aborted) setError(String(cause))
       })
@@ -895,6 +906,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     setStreamingText('')
     setStreamingActivities([])
     setStuck(true)
+    acceptedInputIdRef.current = null
     setOptimisticUserMessage({
       ID: -Date.now(),
       SessionID: resolvedSessionId ?? 0,
@@ -946,10 +958,19 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         control.runId = run.id
         // Honor an early Stop even if this view was left while acceptance arrived.
         if (control.stop) await cancelChatRun(run.id)
-        if (!isCurrent()) return
-        if (run.input_message_id != null) {
-          setOptimisticUserMessage(message => message == null ? null : { ...message, ID: run.input_message_id! })
-          await loadHistory(targetSessionId!, controller.signal, epoch, true)
+        // The 202 is sent only after the input is durable. Record its id outside
+        // React state: on a new session's first message the route change races
+        // this callback, so isCurrent() may still be false while the optimistic
+        // bubble is mounted. loadHistory reads the ref when its response
+        // commits, so any history load can retire the bubble. Still require
+        // this send to be live: a late callback (e.g. after cancelChatRun)
+        // must not write into a later send's state.
+        if (streamAbortRef.current !== controller || epoch !== viewEpochRef.current) return
+        const inputMessageId = run.input_message_id ?? null
+        acceptedInputIdRef.current = inputMessageId
+        if (inputMessageId != null) {
+          setOptimisticUserMessage(message => message == null ? null : { ...message, ID: inputMessageId })
+          if (isCurrent()) await loadHistory(targetSessionId!, controller.signal, epoch, true)
         }
       })
       await consumeStream(gen, controller.signal, {
