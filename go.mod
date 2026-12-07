@@ -30,7 +30,7 @@ require (
 	gorm.io/gorm v1.31.2
 )
 
-require golang.org/x/image v0.38.0
+require golang.org/x/image v0.45.0
 
 replace github.com/ProgramCX/GoQQBot => github.com/Cyvadra/GoQQBot v0.0.0-20260812211948-aba3cf4b2a34
 
