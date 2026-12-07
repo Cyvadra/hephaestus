@@ -5,7 +5,7 @@ go 1.26.11
 require (
 	github.com/6tail/lunar-go v1.4.7
 	github.com/BurntSushi/toml v1.6.0
-	github.com/Cyvadra/ds4 v0.4.1
+	github.com/Cyvadra/ds4 v0.5.0
 	github.com/ProgramCX/GoQQBot v0.0.0
 	github.com/chromedp/chromedp v0.24.0
 	github.com/creack/pty v1.1.24

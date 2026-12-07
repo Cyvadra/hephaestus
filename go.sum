@@ -8,8 +8,8 @@ github.com/Cyvadra/GoQQBot v0.0.0-20260812211948-aba3cf4b2a34 h1:wb83mPgakfnGl3U
 github.com/Cyvadra/GoQQBot v0.0.0-20260812211948-aba3cf4b2a34/go.mod h1:PS1rt07iyIGmDD/B1soFTpZZ9V9XqShDfxpZhRjDNuw=
 github.com/Cyvadra/claude-agent-sdk-go v0.14.0 h1:e/GFVky4VdPkOFLWRtJU/lubT013V3fK4vZLTfMujEU=
 github.com/Cyvadra/claude-agent-sdk-go v0.14.0/go.mod h1:K5iCH2uyu4KybZvLGgZQILAGacOfYIZZLFenHuollLw=
-github.com/Cyvadra/ds4 v0.4.1 h1:WDuvqKUMuNOrBEBZZ2xcq/410bnBvVnm2ZK7pDbN7ZI=
-github.com/Cyvadra/ds4 v0.4.1/go.mod h1:LyKWfvFSKAAcFJ2XN0DXoQHh7MQCJo1X+Tq0thJHbSU=
+github.com/Cyvadra/ds4 v0.5.0 h1:v0nZkzKE+MMqrg7LmGnawEHdohoEVxO4bm9+1dTvFW0=
+github.com/Cyvadra/ds4 v0.5.0/go.mod h1:LyKWfvFSKAAcFJ2XN0DXoQHh7MQCJo1X+Tq0thJHbSU=
 github.com/KyleBanks/depth v1.2.1 h1:5h8fQADFrWtarTdtDudMmGsC7GPbOAu6RVB3ffsVFHc=
 github.com/KyleBanks/depth v1.2.1/go.mod h1:jzSb9d0L43HxTQfT+oSA1EEp2q+ne2uh6XgeJcm8brE=
 github.com/adamzy/cedar-go v0.0.0-20170805034717-80a9c64b256d h1:ir/IFJU5xbja5UaBEQLjcvn7aAU01nqU/NUyOBEU+ew=
