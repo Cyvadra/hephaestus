@@ -860,6 +860,9 @@ func (p *Pipeline) runFrom(ctx context.Context, sessionID, projectID uint, setti
 				for _, value := range claimedSteering {
 					p.steering.ReleaseSteering(runID, value)
 				}
+				if len(claimedSteering) > 0 {
+					announceSteeringUpdate(onDelta)
+				}
 			}
 		}
 	}()
@@ -1418,10 +1421,13 @@ func (p *Pipeline) converse(ctx context.Context, settings store.SessionSettings,
 	var releaseSteering func(agent.Steering)
 	if p.steering != nil {
 		if runID, ok := toolkit.ChatRunIDFromContext(ctx); ok {
-			claimSteering = func() (*agent.Steering, error) { return p.steering.ClaimSteering(runID) }
-			claimNormalSteering = func() (*agent.Steering, error) { return p.steering.ClaimNormalSteering(runID) }
-			claimAggressiveSteering = func() (*agent.Steering, error) { return p.steering.ClaimAggressiveSteering(runID) }
-			releaseSteering = func(value agent.Steering) { p.steering.ReleaseSteering(runID, value) }
+			claimSteering = announceSteeringClaim(p.steering.ClaimSteering, runID, onDelta)
+			claimNormalSteering = announceSteeringClaim(p.steering.ClaimNormalSteering, runID, onDelta)
+			claimAggressiveSteering = announceSteeringClaim(p.steering.ClaimAggressiveSteering, runID, onDelta)
+			releaseSteering = func(value agent.Steering) {
+				p.steering.ReleaseSteering(runID, value)
+				announceSteeringUpdate(onDelta)
+			}
 		}
 	}
 	result, err := p.agent.Run(ctx, agent.Request{
@@ -1468,6 +1474,26 @@ func (p *Pipeline) notificationCommit(ids []uint) func(*gorm.DB) error {
 	}
 	return func(tx *gorm.DB) error {
 		return p.notifications.AcknowledgeNotificationsTx(tx, ids)
+	}
+}
+
+// announceSteeringClaim binds claim to runID and emits a steering_updated
+// event whenever it hands an instruction to the agent, so clients can stop
+// showing that instruction as pending.
+func announceSteeringClaim(claim func(uint) (*agent.Steering, error), runID uint, onDelta func(StreamEvent)) func() (*agent.Steering, error) {
+	return func() (*agent.Steering, error) {
+		value, err := claim(runID)
+		if value != nil {
+			announceSteeringUpdate(onDelta)
+		}
+		return value, err
+	}
+}
+
+// announceSteeringUpdate tells clients to re-read the pending instruction.
+func announceSteeringUpdate(onDelta func(StreamEvent)) {
+	if onDelta != nil {
+		onDelta(StreamEvent{Type: agent.StreamSteeringUpdated})
 	}
 }
 

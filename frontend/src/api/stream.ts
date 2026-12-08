@@ -14,6 +14,7 @@ export type StreamEvent =
   | { sequence: number; type: 'done'; data: ChatRunDone }
   | { sequence: number; type: 'error'; data: string }
   | { sequence: number; type: 'snapshot'; data: ChatRun }
+  | { sequence: number; type: 'steering_updated' }
 
 // TextStreamEvent is the wire shape shared by non-run streaming endpoints:
 // a text delta, a terminal done, or a terminal error string.
@@ -195,6 +196,8 @@ async function* streamResponse(url: string, init: RequestInit): AsyncGenerator<S
     } else if (eventName === 'ask_permission' || eventName === 'ask_questions') {
       if (!progress.interaction) throw new Error('Invalid SSE interaction event data')
       yield { sequence, type: eventName, data: progress.interaction }
+    } else if (eventName === 'steering_updated') {
+      yield { sequence, type: 'steering_updated' }
     } else if (eventName === 'done') {
       yield { sequence, type: 'done', data: envelope.data as ChatRunDone }
     } else {

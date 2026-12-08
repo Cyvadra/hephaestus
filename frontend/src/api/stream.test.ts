@@ -110,3 +110,17 @@ describe('streamBtwQuestion', () => {
     await expect(consume()).rejects.toThrow('Out-of-order SSE event')
   })
 })
+
+describe('run progress events', () => {
+  it('parses steering_updated', async () => {
+    vi.mocked(startChatRun).mockResolvedValue({ id: 17, session_id: 7, project_id: 1, kind: 'message', status: 'running' } as ChatRun)
+    vi.mocked(authFetch).mockResolvedValue(sseResponse([
+      'event: steering_updated\ndata: {"sequence":0,"data":{"type":"steering_updated"}}\n\n',
+    ]))
+
+    const events = []
+    for await (const event of streamMessage(7, 'hello', null, [])) events.push(event)
+
+    expect(events).toContainEqual({ sequence: 0, type: 'steering_updated' })
+  })
+})

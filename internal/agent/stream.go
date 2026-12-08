@@ -5,6 +5,11 @@ import (
 	"github.com/Cyvadra/hephaestus/internal/store"
 )
 
+// StreamSteeringUpdated reports that the run's pending steering instruction
+// may have changed: it was claimed by the agent or released back to pending.
+// It carries no payload; clients re-read the pending instruction.
+const StreamSteeringUpdated = "steering_updated"
+
 // StreamEvent is one user-visible progress update emitted during a run.
 type StreamEvent struct {
 	Type        string               `json:"type"`

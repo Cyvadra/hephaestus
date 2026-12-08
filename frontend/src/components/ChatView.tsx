@@ -103,6 +103,7 @@ async function consumeStream(
     setStreamingText: (updater: (text: string) => string) => void
     setStreamingActivities: (updater: (activities: StreamActivity[]) => StreamActivity[]) => void
     onSessionUpdated?: (session: Session) => void
+    onSteeringUpdated?: () => void
     onSnapshot?: (run: ChatRun) => void
       onDone: (data: SendMessageResponse) => void | Promise<void>
     onError: (message: string) => void
@@ -119,6 +120,8 @@ async function consumeStream(
       handlers.setStreamingActivities(current => mergeToolActivity(current, ev.sequence, ev.data))
     } else if (ev.type === 'session_updated') {
       handlers.onSessionUpdated?.(ev.data)
+    } else if (ev.type === 'steering_updated') {
+      handlers.onSteeringUpdated?.()
     } else if (ev.type === 'ask_permission' && ev.data.kind === 'permission') {
 	  const request = ev.data as PermissionInteractionRequest
       handlers.setStreamingActivities(current => [...current, { type: 'permission', sequence: ev.sequence, request }])
@@ -145,7 +148,45 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   const [streamingText, setStreamingText] = useState('')
   const [streamingActivities, setStreamingActivities] = useState<StreamActivity[]>([])
   const [steeringMode, setSteeringMode] = useState<SteeringMode>('normal')
-  const [pendingSteering, setPendingSteering] = useState<PendingSteering | null>(null)
+  const [pendingSteering, setPendingSteeringState] = useState<PendingSteering | null>(null)
+  // Every write bumps the version so an in-flight refresh started before it
+  // cannot overwrite newer state with a stale server read.
+  const steeringVersionRef = useRef(0)
+  const setPendingSteering = useCallback((value: PendingSteering | null) => {
+    steeringVersionRef.current += 1
+    setPendingSteeringState(value)
+  }, [])
+  // steering_updated events carry no identity, and replay re-sends old ones
+  // on reattach, so treat each as a hint and re-read the server's state.
+  // Refreshes are coalesced: at most one request is in flight, and triggers
+  // that arrive meanwhile cause one more read for the latest session.
+  const steeringEventsRef = useRef(0)
+  const steeringRefreshRef = useRef<{ running: boolean; next: number | null }>({ running: false, next: null })
+  const refreshSteering = useCallback(async (sessionId: number) => {
+    const state = steeringRefreshRef.current
+    state.next = sessionId
+    if (state.running) return
+    state.running = true
+    try {
+      while (state.next != null) {
+        const target = state.next
+        state.next = null
+        const epoch = viewEpochRef.current
+        const version = steeringVersionRef.current
+        const current = await getSteering(target).catch(() => undefined)
+        if (current === undefined || currentSessionRef.current !== target || epoch !== viewEpochRef.current || version !== steeringVersionRef.current) continue
+        setPendingSteering(current?.run_id == null || current.text == null || current.mode == null
+          ? null
+          : { sessionId: target, runId: current.run_id, text: current.text, mode: current.mode })
+      }
+    } finally {
+      state.running = false
+    }
+  }, [setPendingSteering])
+  const handleSteeringUpdated = useCallback((sessionId: number | null | undefined) => {
+    steeringEventsRef.current += 1
+    if (sessionId != null) void refreshSteering(sessionId)
+  }, [refreshSteering])
   const [optimisticUserMessage, setOptimisticUserMessage] = useState<ChatMessage | null>(null)
   const [regeneratingMessageId, setRegeneratingMessageId] = useState<number | null>(null)
   const [continuingMessageId, setContinuingMessageId] = useState<number | null>(null)
@@ -414,6 +455,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
           setStreamingText,
           setStreamingActivities,
           onSessionUpdated,
+          onSteeringUpdated: () => handleSteeringUpdated(resolvedSessionId),
           onDone: data => {
             if (isCurrent()) completedLeafId = data.message?.ID
           },
@@ -453,7 +495,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
       window.removeEventListener('focus', wake)
       document.removeEventListener('visibilitychange', wake)
     }
-  }, [resolvedSessionId, onSessionUpdated, settleStream, loadHistory])
+  }, [resolvedSessionId, onSessionUpdated, handleSteeringUpdated, settleStream, loadHistory])
 
   useEffect(() => {
     void listConcierges(project ?? undefined).then(items => {
@@ -881,10 +923,15 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
       const targetSessionId = resolvedSessionId
       const epoch = viewEpochRef.current
       try {
+        const eventsBefore = steeringEventsRef.current
         const response = await putSteering(targetSessionId, text, steeringMode)
         if (currentSessionRef.current !== targetSessionId || epoch !== viewEpochRef.current || response.run_id == null) return
         setPendingSteering({ sessionId: targetSessionId, runId: response.run_id, text: response.text ?? text, mode: response.mode ?? steeringMode })
         setPendingFiles([])
+        // A claim may have taken this instruction while the PUT was in
+        // flight; the refresh started by that event predates this write and
+        // is discarded, so read the server's state once more.
+        if (steeringEventsRef.current !== eventsBefore) void refreshSteering(targetSessionId)
       } catch (cause) {
         if (currentSessionRef.current === targetSessionId && epoch === viewEpochRef.current) setError(String(cause))
       }
@@ -977,6 +1024,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         setStreamingText,
         setStreamingActivities,
         onSessionUpdated,
+        onSteeringUpdated: () => handleSteeringUpdated(targetSessionId),
         onDone: async data => {
           if (data.command_response) setCommandResponse(data.command_response)
           setReplayedMessages(data.replayed_messages ?? [])
@@ -1009,7 +1057,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         discoveryWakeRef.current?.()
       }
     }
-  }, [clearStreamingPresentation, resolvedSessionId, selectedConcierge, project, localLeafId, loadHistory, onSessionCreated, onSessionUpdated, onSessionTarget, generationOptions, draftToolGroups, draftPlugins, steeringMode, stopActiveRun, streaming, authorizationMode, activeSession, askBtwQuestion, t, setStuck, settleStream])
+  }, [clearStreamingPresentation, resolvedSessionId, selectedConcierge, project, localLeafId, loadHistory, onSessionCreated, onSessionUpdated, handleSteeringUpdated, refreshSteering, onSessionTarget, generationOptions, draftToolGroups, draftPlugins, steeringMode, stopActiveRun, streaming, authorizationMode, activeSession, askBtwQuestion, t, setStuck, settleStream])
 
   const runExistingSessionStream = useCallback(async (
     messageId: number,
@@ -1040,6 +1088,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         setStreamingText,
         setStreamingActivities,
         onSessionUpdated,
+        onSteeringUpdated: () => handleSteeringUpdated(resolvedSessionId),
         onDone: async data => {
           if (!isCurrent()) return
           completed = true
@@ -1065,7 +1114,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         discoveryWakeRef.current?.()
       }
     }
-  }, [loadHistory, onSessionUpdated, resolvedSessionId, setStuck, settleStream])
+  }, [loadHistory, onSessionUpdated, handleSteeringUpdated, resolvedSessionId, setStuck, settleStream])
 
   const handleRegenerate = useCallback(async (messageId: number) => {
     if (resolvedSessionId == null) return

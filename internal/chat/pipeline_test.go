@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Cyvadra/ds4"
+	"github.com/Cyvadra/hephaestus/internal/agent"
 	"github.com/Cyvadra/hephaestus/internal/llm"
 	"github.com/Cyvadra/hephaestus/internal/plugin"
 	"github.com/Cyvadra/hephaestus/internal/registry"
@@ -479,5 +480,40 @@ func TestTruncateAtLastCompleteAssistantDoesNotMutateInput(t *testing.T) {
 	truncateAtLastCompleteAssistant(path)
 	if len(path[1].ToolCalls) == 0 {
 		t.Fatal("truncation mutated the caller's message slice")
+	}
+}
+
+func TestAnnounceSteeringClaimEmitsOnlyWhenClaimed(t *testing.T) {
+	var events []StreamEvent
+	onDelta := func(event StreamEvent) { events = append(events, event) }
+	var gotRunID uint
+	claimed := announceSteeringClaim(func(runID uint) (*agent.Steering, error) {
+		gotRunID = runID
+		return &agent.Steering{Token: 1, Text: "focus"}, nil
+	}, 42, onDelta)
+	if value, err := claimed(); err != nil || value == nil || value.Text != "focus" {
+		t.Fatalf("claim = %+v, %v", value, err)
+	}
+	if gotRunID != 42 {
+		t.Fatalf("run id = %d, want 42", gotRunID)
+	}
+	if len(events) != 1 || events[0].Type != agent.StreamSteeringUpdated {
+		t.Fatalf("events = %+v, want one %q", events, agent.StreamSteeringUpdated)
+	}
+
+	events = nil
+	empty := announceSteeringClaim(func(uint) (*agent.Steering, error) { return nil, nil }, 42, onDelta)
+	if value, err := empty(); value != nil || err != nil {
+		t.Fatalf("empty claim = %+v, %v", value, err)
+	}
+	failing := announceSteeringClaim(func(uint) (*agent.Steering, error) { return nil, errors.New("boom") }, 42, onDelta)
+	if _, err := failing(); err == nil {
+		t.Fatal("expected claim error to propagate")
+	}
+	if len(events) != 0 {
+		t.Fatalf("events = %+v, want none", events)
+	}
+	if _, err := announceSteeringClaim(func(uint) (*agent.Steering, error) { return &agent.Steering{}, nil }, 42, nil)(); err != nil {
+		t.Fatalf("nil onDelta: %v", err)
 	}
 }
