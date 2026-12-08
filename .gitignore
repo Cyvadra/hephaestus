@@ -51,6 +51,7 @@ swagger.yaml
 
 
 /tmp/
+/run/
 /data/
 /generated/
 

@@ -96,7 +96,7 @@ func (s *Scheduler) evaluate(ctx context.Context) {
 			continue
 		}
 		if claimed {
-			go s.svc.executeJob(ctx, reg, run)
+			s.svc.startJob(ctx, reg, run)
 		}
 	}
 }

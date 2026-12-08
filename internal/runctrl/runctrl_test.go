@@ -76,3 +76,20 @@ func TestCancelContextIsDerivedCancellable(t *testing.T) {
 	c.Register(1, cancel)
 	_ = cancel
 }
+
+func TestRegisterAfterShutdownCancelsImmediately(t *testing.T) {
+	c := New()
+	c.Shutdown()
+	var cancelled atomic.Int32
+	c.Register(1, func() { cancelled.Add(1) })
+	if cancelled.Load() != 1 {
+		t.Fatalf("cancelled = %d, want 1", cancelled.Load())
+	}
+	if c.Active() != 1 {
+		t.Fatalf("Active = %d, want 1 until Release", c.Active())
+	}
+	c.Release(1)
+	if c.Active() != 0 {
+		t.Fatalf("Active after Release = %d", c.Active())
+	}
+}

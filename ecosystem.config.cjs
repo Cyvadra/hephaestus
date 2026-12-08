@@ -25,24 +25,36 @@ const proxyEnv = PROXY_URL
     }
   : {}
 
+// The API runs in two blue/green slots so a deploy can start the new build
+// beside the old one: both bind the address with SO_REUSEPORT, then
+// scripts/deploy.sh sends the old slot SIGUSR2. It stops accepting traffic,
+// finishes its running sessions, and exits 0, which stop_exit_codes keeps
+// PM2 from treating as a crash. Each slot runs its own binary so building
+// the next release never replaces a running executable.
+const apiSlot = (slot) => ({
+  name: `hephaestus-api-${slot}`,
+  cwd: root,
+  script: path.join(root, 'bin', `hephaestus-${slot}`),
+  interpreter: 'none',
+  env: {
+    ...proxyEnv,
+    GIN_MODE: 'release',
+    HEPHAESTUS_LISTEN_ADDR: '127.0.0.1:9016',
+    // A restarted slot replaces its crashed predecessor's registration.
+    HEPHAESTUS_INSTANCE_SLOT: slot,
+  },
+  autorestart: true,
+  stop_exit_codes: [0],
+  restart_delay: 3000,
+  max_restarts: 10,
+  kill_timeout: 10000,
+  time: true,
+})
+
 module.exports = {
   apps: [
-    {
-      name: 'hephaestus-api',
-      cwd: root,
-      script: path.join(root, 'hephaestus'),
-      interpreter: 'none',
-      env: {
-        ...proxyEnv,
-        GIN_MODE: 'release',
-        HEPHAESTUS_LISTEN_ADDR: '127.0.0.1:9016',
-      },
-      autorestart: true,
-      restart_delay: 3000,
-      max_restarts: 10,
-      kill_timeout: 10000,
-      time: true,
-    },
+    apiSlot('blue'),
+    apiSlot('green'),
     {
       name: 'hephaestus-web',
       cwd: path.join(root, 'frontend'),

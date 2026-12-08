@@ -430,15 +430,19 @@ func (s *Service) Cancel(runID uint) error {
 }
 
 // Reconcile marks stale pending/running runs and their steps as interrupted.
-// It is called once at process startup; interrupted runs are never resumed
+// Only runs whose owning process is gone are touched, so the leader can call
+// it repeatedly while peers drain; interrupted runs are never resumed
 // in place, and future attempts follow normal trigger/retry policy.
 func (s *Service) Reconcile() error {
 	pending := []string{string(store.WorkflowRunPending), string(store.WorkflowRunRunning)}
-	if err := store.MarkInterrupted(s.db, &store.WorkflowRun{}, pending); err != nil {
+	if err := store.MarkInterrupted(s.db.Scopes(store.Orphaned), &store.WorkflowRun{}, pending); err != nil {
 		return err
 	}
-	return store.MarkInterrupted(s.db, &store.WorkflowStepRun{}, pending)
+	return store.MarkInterrupted(s.db.Scopes(store.Orphaned), &store.WorkflowStepRun{}, pending)
 }
+
+// Active reports how many runs this process is executing.
+func (s *Service) Active() int { return s.ctrl.Active() }
 
 // Shutdown cancels every active run. It is called during process shutdown;
 // workers observe cancellation and finalize their run statuses.

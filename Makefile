@@ -1,17 +1,20 @@
 .PHONY: build build-server build-frontend deploy-build deploy run test test-integration vet lint check swagger
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+SERVER_OUT ?= hephaestus
 
 build:
 	go build ./...
 
 build-server:
-	go build -ldflags "-X main.version=$(VERSION)" -o hephaestus ./cmd/hephaestus
+	go build -ldflags "-X main.version=$(VERSION)" -o $(SERVER_OUT) ./cmd/hephaestus
 
 build-frontend:
 	npm --prefix frontend ci
 	npm --prefix frontend run build
 
+# deploy-build builds outside the blue/green flow; scripts/deploy.sh builds
+# the server into the target slot itself.
 deploy-build: build-server build-frontend
 
 deploy:

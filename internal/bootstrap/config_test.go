@@ -345,3 +345,27 @@ func TestLoadRejectsInvalidMetaphysics(t *testing.T) {
 		t.Fatal("expected invalid provider error")
 	}
 }
+
+func TestLoadDrainTimeout(t *testing.T) {
+	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
+	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DrainTimeout != 30*time.Minute {
+		t.Fatalf("default DrainTimeout = %s, want 30m", cfg.DrainTimeout)
+	}
+
+	t.Setenv("HEPHAESTUS_DRAIN_TIMEOUT_SECONDS", "90")
+	if cfg, err = Load(); err != nil || cfg.DrainTimeout != 90*time.Second {
+		t.Fatalf("DrainTimeout = %v err=%v, want 90s", cfg, err)
+	}
+
+	t.Setenv("HEPHAESTUS_DRAIN_TIMEOUT_SECONDS", "0")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load accepted a non-positive drain timeout")
+	}
+}

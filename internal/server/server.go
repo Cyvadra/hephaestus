@@ -6,7 +6,12 @@ package server
 import (
 	"context"
 	"errors"
+	"log"
+	"net"
 	"net/http"
+	"os"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/Cyvadra/hephaestus/internal/auth"
@@ -48,6 +53,20 @@ type Server struct {
 	secureCookies bool
 	// version is reported by the health endpoint.
 	version string
+	// owners locates the process executing a run; nil serves everything
+	// locally.
+	owners runOwners
+	// peerToken authenticates calls to /internal/peer; empty rejects them.
+	peerToken string
+	// startSteeringFallback starts a turn for steering a draining peer
+	// handed over; nil rejects such handovers.
+	startSteeringFallback func(sessionID uint, text string) error
+
+	// publicMu guards the public server and listener, which StopPublic
+	// closes while the control listener keeps serving.
+	publicMu       sync.Mutex
+	public         *http.Server
+	publicListener net.Listener
 }
 
 // SetSecureCookies forces the Secure attribute on session cookies. Use it
@@ -83,7 +102,12 @@ func New(authService *auth.Service, registries *registry.Store, sessions *sessio
 		streamDoneGrace: 3 * time.Second,
 	}
 
+	// Requests that touch a live run's in-memory state are proxied to the
+	// process executing it while an older process drains after a deploy.
+	bySession := s.forwardTo(s.ownerBySessionRun)
+
 	s.engine.GET("/healthz", s.health)
+	s.registerPeerRoutes()
 
 	public := s.engine.Group("/api/v1")
 	public.POST("/auth/login", s.login)
@@ -99,25 +123,25 @@ func New(authService *auth.Service, registries *registry.Store, sessions *sessio
 	api.PATCH("/sessions/:id", s.updateSession)
 	api.DELETE("/sessions/:id", s.deleteSession)
 	api.GET("/sessions/:id/history", s.getHistory)
-	api.POST("/sessions/:id/btw", s.sideQuestion)
+	api.POST("/sessions/:id/btw", bySession, s.sideQuestion)
 	api.GET("/sessions/:id/chat-run", s.getActiveChatRun)
-	api.GET("/sessions/:id/chat-run/steering", s.getSteering)
-	api.PUT("/sessions/:id/chat-run/steering", s.putSteering)
-	api.DELETE("/sessions/:id/chat-run/steering", s.cancelSteering)
-	api.POST("/sessions/:id/chat-runs", s.startChatRun)
-	api.POST("/sessions/:id/chat-runs/cancel", s.cancelActiveChatRun)
+	api.GET("/sessions/:id/chat-run/steering", bySession, s.getSteering)
+	api.PUT("/sessions/:id/chat-run/steering", bySession, s.putSteering)
+	api.DELETE("/sessions/:id/chat-run/steering", bySession, s.cancelSteering)
+	api.POST("/sessions/:id/chat-runs", bySession, s.startChatRun)
+	api.POST("/sessions/:id/chat-runs/cancel", bySession, s.cancelActiveChatRun)
 	api.GET("/sessions/:id/attachments/:attachmentID/download", s.downloadAttachment)
-	api.POST("/sessions/:id/messages", s.sendMessage)
-	api.POST("/sessions/:id/interactions/:requestID/responses", s.respondToQuestions)
+	api.POST("/sessions/:id/messages", bySession, s.sendMessage)
+	api.POST("/sessions/:id/interactions/:requestID/responses", bySession, s.respondToQuestions)
 	api.POST("/sessions/:id/messages/:messageID/fork", s.forkSessionAtMessage)
 	api.POST("/sessions/:id/messages/:messageID/edit", s.editAssistantMessage)
-	api.POST("/sessions/:id/regenerate", s.regenerate)
+	api.POST("/sessions/:id/regenerate", bySession, s.regenerate)
 	api.GET("/chat-runs/:id", s.getChatRun)
-	api.GET("/chat-runs/:id/stream", s.streamChatRun)
-	api.POST("/chat-runs/:id/cancel", s.cancelChatRun)
+	api.GET("/chat-runs/:id/stream", s.forwardTo(s.ownerByID(chatRunModel)), s.streamChatRun)
+	api.POST("/chat-runs/:id/cancel", s.forwardTo(s.ownerByID(chatRunModel)), s.cancelChatRun)
 	api.GET("/sessions/:id/subagent-runs", s.listSubagentRuns)
 	api.GET("/subagent-runs/:id", s.getSubagentRun)
-	api.POST("/subagent-runs/:id/cancel", s.cancelSubagentRun)
+	api.POST("/subagent-runs/:id/cancel", s.forwardTo(s.ownerByID(subagentRunModel)), s.cancelSubagentRun)
 	api.GET("/commands/help", s.commandHelp)
 	api.GET("/concierges", s.listConcierges)
 	api.GET("/projects", s.listProjects)
@@ -134,11 +158,11 @@ func New(authService *auth.Service, registries *registry.Store, sessions *sessio
 	api.POST("/workflows/:name/runs", s.startWorkflowRun)
 	api.GET("/workflow-runs", s.listWorkflowRuns)
 	api.GET("/workflow-runs/:id", s.getWorkflowRun)
-	api.GET("/workflow-runs/:id/stream", s.streamWorkflowRun)
-	api.POST("/workflow-runs/:id/cancel", s.cancelWorkflowRun)
+	api.GET("/workflow-runs/:id/stream", s.forwardTo(s.ownerByID(workflowRunModel)), s.streamWorkflowRun)
+	api.POST("/workflow-runs/:id/cancel", s.forwardTo(s.ownerByID(workflowRunModel)), s.cancelWorkflowRun)
 	api.GET("/job-runs", s.listJobRuns)
 	api.GET("/job-runs/:id", s.getJobRun)
-	api.POST("/job-runs/:id/cancel", s.cancelJobRun)
+	api.POST("/job-runs/:id/cancel", s.forwardTo(s.ownerByID(jobRunModel)), s.cancelJobRun)
 
 	s.engine.GET("/swagger/*any", s.requireAuthentication, ginSwagger.WrapHandler(swaggerFiles.Handler))
 
@@ -148,7 +172,7 @@ func New(authService *auth.Service, registries *registry.Store, sessions *sessio
 // health reports process liveness and build version.
 //
 //	@Summary		Health check
-//	@Description	Reports process liveness and build version. This endpoint is public and touches no database.
+//	@Description	Reports process liveness, build version, and process id. This endpoint is public and touches no database.
 //	@Tags			meta
 //	@Produce		json
 //	@Success		200	{object}	map[string]string
@@ -158,34 +182,82 @@ func (s *Server) health(c *gin.Context) {
 	if version == "" {
 		version = "dev"
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "ok", "version": version})
+	// pid lets scripts/deploy.sh tell the new process from the old one while
+	// both share the listen address.
+	c.JSON(http.StatusOK, gin.H{"status": "ok", "version": version, "pid": strconv.Itoa(os.Getpid())})
 }
 
 var _ subagentRunner = (*subagent.Service)(nil)
 
-// Run serves until ctx is canceled, then drains in-flight requests.
+// Run listens on addr and serves until ctx is canceled.
 func (s *Server) Run(ctx context.Context, addr string) error {
-	httpServer := &http.Server{
-		Addr:              addr,
-		Handler:           s.engine,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       2 * time.Minute,
-	}
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- httpServer.ListenAndServe() }()
-
-	select {
-	case err := <-serveErr:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
 		return err
-	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := httpServer.Shutdown(shutdownCtx); err != nil {
-			return err
+	}
+	return s.Serve(ctx, listener, nil)
+}
+
+// Serve serves the public listener and, when non-nil, the control listener
+// until ctx is canceled, then drains in-flight requests. Peers forward
+// requests for runs this process owns to the control listener, which keeps
+// serving after StopPublic hands the public address to a newer process.
+func (s *Server) Serve(ctx context.Context, public, control net.Listener) error {
+	newServer := func() *http.Server {
+		return &http.Server{
+			Handler:           s.engine,
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       2 * time.Minute,
 		}
-		return nil
+	}
+	servers := []*http.Server{newServer()}
+	listeners := []net.Listener{public}
+	if control != nil {
+		servers = append(servers, newServer())
+		listeners = append(listeners, control)
+	}
+	s.publicMu.Lock()
+	s.public, s.publicListener = servers[0], public
+	s.publicMu.Unlock()
+
+	serveErr := make(chan error, len(servers))
+	for index := range servers {
+		go func() { serveErr <- servers[index].Serve(listeners[index]) }()
+	}
+
+	for {
+		select {
+		case err := <-serveErr:
+			// StopPublic closes the public listener on purpose; keep serving
+			// the control listener and open connections until ctx ends.
+			if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
+				continue
+			}
+			return err
+		case <-ctx.Done():
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			var joined error
+			for _, server := range servers {
+				joined = errors.Join(joined, server.Shutdown(shutdownCtx))
+			}
+			return joined
+		}
+	}
+}
+
+// StopPublic stops accepting connections on the public listener and stops
+// reusing keep-alive connections, so a frontend proxy's next request lands
+// on the newer process sharing the address. Open requests, including live
+// streams, keep running.
+func (s *Server) StopPublic() {
+	s.publicMu.Lock()
+	defer s.publicMu.Unlock()
+	if s.public == nil {
+		return
+	}
+	s.public.SetKeepAlivesEnabled(false)
+	if err := s.publicListener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		log.Printf("server: close public listener: %v", err)
 	}
 }

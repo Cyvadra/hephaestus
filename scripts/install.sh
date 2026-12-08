@@ -595,7 +595,7 @@ cat <<EOF
 
   Useful commands:
     pm2 status                 show process state
-    pm2 logs hephaestus-api    follow API logs
+    pm2 logs /hephaestus-api/  follow API logs (blue/green slots)
     make deploy                rebuild and restart after pulling or editing .env
 EOF
 

@@ -270,6 +270,9 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 | `HEPHAESTUS_FIXED_PLUGINS` | `environment,session_summary` | 每个 Session 固定启用、不可停用的 Plugin。 |
 | `HEPHAESTUS_PROXY_URL` | 无 | 仅供 `make deploy`：为 PM2 进程注入出站代理；留空则不注入。 |
 | `HEPHAESTUS_NO_PROXY` | `127.0.0.1,localhost` | 仅供 `make deploy`：代理排除列表。 |
+| `HEPHAESTUS_DRAIN_TIMEOUT_SECONDS` | `1800` | 部署后被替换的 API 进程继续完成运行中会话的最长时间，超时后中断剩余任务。 |
+| `HEPHAESTUS_INSTANCE_SLOT` | 无 | 进程管理器槽位的固定名称（由 `ecosystem.config.cjs` 设置）。在同一槽位重启的进程会替换崩溃前任的注册，使前任的运行立即被标记为已中断。 |
+| `HEPHAESTUS_HANDOFF_SOCKET` | `run/api-handoff.sock` | 运行中的 API 进程通过该 Unix 套接字把监听套接字移交给接替它的进程，使部署不丢弃任何排队中的连接。留空则禁用移交。 |
 | `HEPHAESTUS_WECOM_WEBHOOK_URL` | 无 | 接收警告和错误通知的企业微信 Webhook。 |
 | `HEPHAESTUS_WEB_FETCH_PROVIDER` | `firecrawl` | 网页抓取实现：`firecrawl`、`local` 或 `deepseek`。设置了 `HEPHAESTUS_DEEPSEEK_API_KEY` 时，DeepSeek 也会作为最后的备用。 |
 | `HEPHAESTUS_FIRECRAWL_API_KEY` | 使用 Firecrawl 时必需 | Firecrawl API Key。 |
@@ -374,11 +377,22 @@ cp .env.example .env
 make deploy
 ```
 
-`make deploy` 会构建后端和前端、通过 PM2 创建或重启 `hephaestus-api` 与 `hephaestus-web`、保存 PM2 进程列表，并验证本机 `9016` 和 `5173` 端口可连接。每次修改 `.env` 后都应重新执行该命令。
+`make deploy` 会构建后端和前端、在不中断运行中会话的前提下部署 API（见下文）、通过 PM2 重启 `hephaestus-web`、保存 PM2 进程列表，并验证本机 `9016` 和 `5173` 端口可连接。每次修改 `.env` 后都应重新执行该命令。
+
+API 运行在两个轮换的 PM2 槽位 `hephaestus-api-blue` 与 `hephaestus-api-green` 中，`bin/active-slot` 记录当前在线的槽位。部署时新版本构建到空闲槽位，并与在线进程同时启动，新进程通过 `HEPHAESTUS_HANDOFF_SOCKET` 接管旧进程在 `9016` 端口上的监听套接字，二者从同一队列接受连接。新进程可响应后，旧进程进入排空（drain）状态：不再接收新流量，并移交任务调度器与 QQ 渠道，但会继续执行其正在运行的对话轮次、子代理、工作流和任务。涉及这些运行的请求（实时流、取消、引导、问题与权限确认的回复）由新进程转发给它。最后一个运行结束后，或超过 `HEPHAESTUS_DRAIN_TIMEOUT_SECONDS` 后，旧进程退出并从 PM2 中移除。若某个进程在运行中意外退出并由 PM2 重启，其运行会在数秒内被标记为已中断；若未被重启，则在约一分钟内。
+
+由于排空期间新旧两个版本共享同一数据库，数据库迁移必须保持增量（向前一版本兼容）。从单一 `hephaestus-api` 应用升级后的第一次部署会直接替换该应用，其运行中的会话会被中断一次。在上一次部署仍在排空时再次部署，会重启该槽位并中断其剩余运行。
+
+交接的已知限制：
+
+- 仍在排空进程上运行的轮次，其 QQ 回复不会送达：旧进程移交渠道时即断开连接，新进程不了解非自身执行的轮次。轮次本身会正常完成，可在网页界面中查看。
+- 进程存活依赖数据库心跳判断。若数据库不可达超过 30 秒，恢复后仍在运行的进程可能被视为已退出，其活动运行会被标记为已中断，尽管实际仍在执行。
+- 在 PM2 之外运行（`make run`、systemd）时，请将 `HEPHAESTUS_INSTANCE_SLOT` 设为固定名称。否则崩溃后重启的进程无法区分已退出前任的注册与存活的对等进程，前任的运行会使其会话阻塞约 30 秒后才被标记为已中断。
+- 若排空中的进程崩溃，PM2 会在原槽位重启旧版本；部署的监视脚本会在数秒内将其删除（见 `bin/deploy-drain-watch.log`）。
 
 仓库根目录的 `.env` 是生产配置的权威来源。服务启动时会用其中的值覆盖 PM2 或父进程遗留的同名变量，因此不会继续使用旧的模型地址或密钥。`make deploy-build` 仍只负责构建，适用于不需要重启服务的场景。
 
-部署后可用 `curl -s 127.0.0.1:9016/healthz` 确认 API 存活及其构建版本。
+部署后可用 `curl -s 127.0.0.1:9016/healthz` 确认 API 存活及其构建版本与进程 ID。
 
 不要将 HTTP 监听器直接暴露到互联网。请在 TLS 终止的反向代理后部署，并将 `/api` 转发到前端；后端 `9016` 端口应保持私有。此时必须设置 `HEPHAESTUS_COOKIE_SECURE=true`，否则会话 Cookie 不会带上 `Secure` 属性。前端采用 SPA 路由，生产静态主机或反向代理需要将未知的非 `/api` 路由回退至 `index.html`。
 

@@ -54,6 +54,18 @@ type Config struct {
 	WeComWebhookURL string
 	// ListenAddr is the address the Gin HTTP server binds to.
 	ListenAddr string
+	// DrainTimeout bounds how long a process told to drain (SIGUSR2, sent by
+	// scripts/deploy.sh once its successor is up) waits for its runs to
+	// finish before interrupting the rest.
+	DrainTimeout time.Duration
+	// HandoffSocket is the Unix socket through which a running process
+	// hands its listening socket to the process replacing it, so a deploy
+	// drops no queued connection. Empty disables the handoff.
+	HandoffSocket string
+	// InstanceSlot names the supervisor slot (PM2 app) running this
+	// process. A process starting in a slot replaces the registration a
+	// crashed predecessor left there, so its runs are recovered at once.
+	InstanceSlot string
 	// CookieSecure issues the session cookie with the Secure attribute even
 	// when Hephaestus itself serves plain HTTP. Set it when HTTPS is
 	// terminated by a reverse proxy in front of the process.
@@ -167,6 +179,9 @@ func Load() (*Config, error) {
 		ChannelImageTextWait:            time.Duration(env.int("HEPHAESTUS_CHANNEL_IMAGE_TEXT_WAIT_SECONDS", 30)) * time.Second,
 		WeComWebhookURL:                 os.Getenv("HEPHAESTUS_WECOM_WEBHOOK_URL"),
 		ListenAddr:                      getenvDefault("HEPHAESTUS_LISTEN_ADDR", "127.0.0.1:9016"),
+		DrainTimeout:                    time.Duration(env.int("HEPHAESTUS_DRAIN_TIMEOUT_SECONDS", 1800)) * time.Second,
+		HandoffSocket:                   getenvDefault("HEPHAESTUS_HANDOFF_SOCKET", "run/api-handoff.sock"),
+		InstanceSlot:                    os.Getenv("HEPHAESTUS_INSTANCE_SLOT"),
 		CookieSecure:                    env.bool("HEPHAESTUS_COOKIE_SECURE"),
 		ProjectsRoot:                    projectsRoot,
 		ProjectAccessOverride:           env.bool("HEPHAESTUS_PROJECT_ACCESS_OVERRIDE"),
@@ -266,6 +281,9 @@ func Load() (*Config, error) {
 	qqConfigured := cfg.QQAppID != "" || cfg.QQAppSecret != "" || cfg.QQUserOpenID != ""
 	if qqConfigured && (cfg.QQAppID == "" || cfg.QQAppSecret == "") {
 		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_QQ_APP_ID and HEPHAESTUS_QQ_APP_SECRET must be set together")
+	}
+	if cfg.DrainTimeout <= 0 {
+		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_DRAIN_TIMEOUT_SECONDS must be positive")
 	}
 	if cfg.ChannelImageTextWait <= 0 {
 		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_CHANNEL_IMAGE_TEXT_WAIT_SECONDS must be positive")

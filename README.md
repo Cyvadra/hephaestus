@@ -298,6 +298,9 @@ The backend reads process environment variables plus an optional `.env` file in 
 | `HEPHAESTUS_FIXED_PLUGINS` | `environment,session_summary` | Plugins always enabled on every Session. |
 | `HEPHAESTUS_PROXY_URL` | none | Used only by `make deploy`: outbound proxy injected into the PM2 processes; nothing is injected when empty. |
 | `HEPHAESTUS_NO_PROXY` | `127.0.0.1,localhost` | Used only by `make deploy`: proxy exclusion list. |
+| `HEPHAESTUS_DRAIN_TIMEOUT_SECONDS` | `1800` | How long a replaced API process keeps finishing its running sessions after a deploy before interrupting the rest. |
+| `HEPHAESTUS_INSTANCE_SLOT` | none | Fixed name for the process supervisor slot (set by `ecosystem.config.cjs`). A process restarted in the same slot replaces its crashed predecessor's registration, so that predecessor's runs are marked interrupted at once. |
+| `HEPHAESTUS_HANDOFF_SOCKET` | `run/api-handoff.sock` | Unix socket through which the running API process hands its listening socket to the process replacing it, so a deploy drops no queued connection. Empty disables the handoff. |
 | `HEPHAESTUS_WECOM_WEBHOOK_URL` | none | WeCom webhook that receives warning and error notifications. |
 | `HEPHAESTUS_WEB_FETCH_PROVIDER` | `firecrawl` | Web fetch implementation: `firecrawl`, `local` or `deepseek`. DeepSeek is also the last fallback whenever `HEPHAESTUS_DEEPSEEK_API_KEY` is set. |
 | `HEPHAESTUS_FIRECRAWL_API_KEY` | required with Firecrawl | Firecrawl API key. |
@@ -394,11 +397,22 @@ cp .env.example .env
 make deploy
 ```
 
-`make deploy` builds the backend and frontend, creates or restarts `hephaestus-api` and `hephaestus-web` under PM2, saves the PM2 process list, and verifies that local ports `9016` and `5173` are reachable. Re-run it after every `.env` change.
+`make deploy` builds the backend and frontend, deploys the API without interrupting running sessions (below), restarts `hephaestus-web` under PM2, saves the PM2 process list, and verifies that local ports `9016` and `5173` are reachable. Re-run it after every `.env` change.
+
+The API runs in two PM2 slots, `hephaestus-api-blue` and `hephaestus-api-green`, which take turns; `bin/active-slot` records the live one. A deploy builds the new version into the idle slot and starts it beside the live one; the new process takes over the old one's listening socket on port `9016` (through `HEPHAESTUS_HANDOFF_SOCKET`), so both accept connections from one queue. Once the new process answers, the old one is told to drain: it stops accepting traffic and hands over the job scheduler and QQ channel, but keeps executing the chat turns, subagents, workflows, and jobs it was running. Requests that touch those runs (live streams, cancel, steering, answers to questions and permission prompts) are forwarded to it by the new process. When its last run finishes, or after `HEPHAESTUS_DRAIN_TIMEOUT_SECONDS`, it exits and is removed from PM2. If a process dies mid-run and PM2 restarts it, its runs are marked interrupted within seconds; if it is not restarted, within about a minute.
+
+Because both versions share the database during a drain, schema migrations must stay additive (backward compatible with the previous release). The first deploy after upgrading from a single `hephaestus-api` app replaces that app outright, interrupting its running sessions once. Deploying again while the previous deploy is still draining restarts that slot and interrupts what it had left.
+
+Known limitations of the handoff:
+
+- Replies to QQ messages whose turn is still running on the draining process are not delivered: the old process disconnects the channel when it hands it over, and the new process does not know about turns it is not running. The turn itself completes and is visible in the web UI.
+- Liveness is judged by database heartbeats. If the database is unreachable for longer than 30 seconds, a process that is still running may be treated as dead once it comes back, and its active runs marked interrupted even though they keep executing.
+- Outside PM2 (`make run`, systemd), set `HEPHAESTUS_INSTANCE_SLOT` to a fixed name. Without it, a process restarted after a crash cannot tell its dead predecessor's registration apart from a live peer, so that predecessor's runs block their sessions for about 30 seconds before they are marked interrupted.
+- If a draining process crashes, PM2 restarts the old build in its slot; the deploy's watcher deletes it within a few seconds (see `bin/deploy-drain-watch.log`).
 
 The `.env` in the repository root is the authoritative source of production configuration. At startup its values override same-named variables left over from PM2 or the parent process, so stale model URLs or keys are never reused. `make deploy-build` only builds, for cases where no restart is needed.
 
-After deploying, `curl -s 127.0.0.1:9016/healthz` confirms the API is alive and shows its build version.
+After deploying, `curl -s 127.0.0.1:9016/healthz` confirms the API is alive and shows its build version and process id.
 
 Do not expose the HTTP listeners directly to the internet. Deploy behind a TLS-terminating reverse proxy that forwards `/api` to the frontend, and keep the backend port `9016` private. In that setup you must set `HEPHAESTUS_COOKIE_SECURE=true`, or session cookies won't carry the `Secure` attribute. The frontend uses SPA routing, so a production static host or reverse proxy must fall back to `index.html` for unknown non-`/api` routes.
 

@@ -126,12 +126,30 @@ func (s *Service) lockState(tx *gorm.DB, jobName string) (*store.JobState, error
 
 // executeJob runs the claimed Job's bindings sequentially and finalizes the
 // run and its JobState. A failed binding does not block later bindings. The
-// run context derives from ctx (the scheduler's lifetime) and from the
-// cancel controller, so both process shutdown and Cancel stop it.
+// run outlives the scheduler (which stops when a process starts draining for
+// a deploy) and is stopped only through the cancel controller, by Cancel or
+// by Shutdown.
 func (s *Service) executeJob(ctx context.Context, reg *registry.Registry, run *store.JobRun) {
+	s.runJob(s.register(ctx, run), reg, run)
+}
+
+// startJob registers a claimed run before executing it in the background,
+// so a Shutdown or a draining process's Active count racing the scheduler
+// already sees it.
+func (s *Service) startJob(ctx context.Context, reg *registry.Registry, run *store.JobRun) {
+	runCtx := s.register(ctx, run)
+	go s.runJob(runCtx, reg, run)
+}
+
+func (s *Service) register(ctx context.Context, run *store.JobRun) context.Context {
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	s.ctrl.Register(run.ID, cancel)
+	return runCtx
+}
+
+// runJob executes a run registered by register and releases it when done.
+func (s *Service) runJob(runCtx context.Context, reg *registry.Registry, run *store.JobRun) {
 	runID := run.ID
-	runCtx, cancel := context.WithCancel(ctx)
-	s.ctrl.Register(runID, cancel)
 	defer s.ctrl.Release(runID)
 
 	now := time.Now()
@@ -332,18 +350,25 @@ func (s *Service) Cancel(runID uint) error {
 }
 
 // Reconcile marks stale pending/running Job runs as interrupted and clears
-// their active claims. It is called once at process startup; interrupted
+// their active claims. Only runs whose owning process is gone are touched;
+// the leader calls it at startup and periodically. Interrupted
 // runs are never resumed in place, and future attempts follow normal
 // trigger/retry policy.
 func (s *Service) Reconcile() error {
-	if err := store.MarkInterrupted(s.db, &store.JobRun{},
-		[]string{string(store.JobRunPending), string(store.JobRunRunning)}); err != nil {
+	active := []string{string(store.JobRunPending), string(store.JobRunRunning)}
+	if err := store.MarkInterrupted(s.db.Scopes(store.Orphaned), &store.JobRun{}, active); err != nil {
 		return err
 	}
+	// Release only claims whose run is no longer active; a live peer's claim
+	// must stay held until that peer finishes the run.
 	return s.db.Model(&store.JobState{}).
-		Where("active_run_id IS NOT NULL").
+		Where("active_run_id IS NOT NULL AND active_run_id NOT IN (?)",
+			s.db.Model(&store.JobRun{}).Select("id").Where("status IN ?", active)).
 		Updates(map[string]any{"active_run_id": nil}).Error
 }
+
+// Active reports how many runs this process is executing.
+func (s *Service) Active() int { return s.ctrl.Active() }
 
 // Shutdown cancels every active Job run. Workers observe cancellation and
 // finalize their run statuses.

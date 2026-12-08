@@ -37,6 +37,8 @@ type WorkflowStepRunStatus = WorkflowRunStatus
 // definition snapshot so historical logs stay meaningful after config changes.
 type WorkflowRun struct {
 	ID uint `gorm:"primaryKey;autoIncrement"`
+	// OwnerInstance is the APIInstance executing this run.
+	OwnerInstance string `gorm:"size:64;index"`
 
 	// JobRunID links a scheduler-triggered run; nil for manually started
 	// runs. JobName and BindingIndex identify the owning binding.
@@ -87,6 +89,8 @@ type WorkflowStepRun struct {
 	ID uint `gorm:"primaryKey;autoIncrement"`
 
 	WorkflowRunID uint `gorm:"index"`
+	// OwnerInstance is the APIInstance executing this run.
+	OwnerInstance string `gorm:"size:64;index"`
 	Index         int
 	Text          string `gorm:"type:text"`
 	// Transcript is the step's agent-run messages as JSON.

@@ -72,9 +72,11 @@ type ChatRunEvent struct {
 // ChatRun represents one durable, background chat generation. A partial
 // unique index permits at most one pending/running run for each session.
 type ChatRun struct {
-	ID            uint          `gorm:"primaryKey;autoIncrement"`
-	SessionID     uint          `gorm:"not null;index:idx_chat_runs_active_session,unique,where:status = 'pending' OR status = 'running' OR status = 'cancelling';index"`
-	ProjectID     uint          `gorm:"not null;index"`
+	ID        uint `gorm:"primaryKey;autoIncrement"`
+	SessionID uint `gorm:"not null;index:idx_chat_runs_active_session,unique,where:status = 'pending' OR status = 'running' OR status = 'cancelling';index"`
+	ProjectID uint `gorm:"not null;index"`
+	// OwnerInstance is the APIInstance executing this run.
+	OwnerInstance string        `gorm:"size:64;index"`
 	SubagentRunID *uint         `gorm:"uniqueIndex"`
 	Kind          ChatRunKind   `gorm:"size:32;not null"`
 	Status        ChatRunStatus `gorm:"size:32;not null;index"`
@@ -161,25 +163,27 @@ func (s SubagentRunStatus) IsTerminal() bool {
 // SubagentRun represents one child-agent execution. Multiple background runs
 // may be active for the same parent session.
 type SubagentRun struct {
-	ID              uint              `gorm:"primaryKey;autoIncrement"`
-	ParentSessionID uint              `gorm:"not null;index:idx_subagent_parent_status,priority:1;index"`
-	ParentRunID     *uint             `gorm:"index"`
-	ParentChatRunID *uint             `gorm:"index"`
-	ChildSessionID  *uint             `gorm:"index"`
-	ProjectID       uint              `gorm:"not null;index"`
-	Mode            SubagentMode      `gorm:"size:16;not null"`
-	Schedule        SubagentSchedule  `gorm:"size:16;not null"`
-	Status          SubagentRunStatus `gorm:"size:32;not null;index:idx_subagent_parent_status,priority:2;index"`
-	Category        SubagentCategory  `gorm:"size:32;not null;default:general"`
-	Label           string            `gorm:"size:255;not null"`
-	Prompt          string            `gorm:"type:text;not null"`
-	Seed            datatypes.JSON    `gorm:"type:jsonb" json:"-"`
-	Result          string            `gorm:"type:text"`
-	Error           string            `gorm:"type:text"`
-	StartedAt       *time.Time
-	FinishedAt      *time.Time
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	ID              uint  `gorm:"primaryKey;autoIncrement"`
+	ParentSessionID uint  `gorm:"not null;index:idx_subagent_parent_status,priority:1;index"`
+	ParentRunID     *uint `gorm:"index"`
+	ParentChatRunID *uint `gorm:"index"`
+	ChildSessionID  *uint `gorm:"index"`
+	ProjectID       uint  `gorm:"not null;index"`
+	// OwnerInstance is the APIInstance executing this run.
+	OwnerInstance string            `gorm:"size:64;index"`
+	Mode          SubagentMode      `gorm:"size:16;not null"`
+	Schedule      SubagentSchedule  `gorm:"size:16;not null"`
+	Status        SubagentRunStatus `gorm:"size:32;not null;index:idx_subagent_parent_status,priority:2;index"`
+	Category      SubagentCategory  `gorm:"size:32;not null;default:general"`
+	Label         string            `gorm:"size:255;not null"`
+	Prompt        string            `gorm:"type:text;not null"`
+	Seed          datatypes.JSON    `gorm:"type:jsonb" json:"-"`
+	Result        string            `gorm:"type:text"`
+	Error         string            `gorm:"type:text"`
+	StartedAt     *time.Time
+	FinishedAt    *time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 // Terminal implements runctrl.TerminalRow.

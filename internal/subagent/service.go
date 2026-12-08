@@ -550,7 +550,7 @@ func (s *Service) Reconcile(recovery ...InterruptedResultSource) error {
 		return err
 	}
 	var runs []store.SubagentRun
-	if err := s.db.Where("status IN ?", []store.SubagentRunStatus{store.SubagentRunPending, store.SubagentRunRunning}).Find(&runs).Error; err != nil {
+	if err := s.db.Scopes(store.Orphaned).Where("status IN ?", []store.SubagentRunStatus{store.SubagentRunPending, store.SubagentRunRunning}).Find(&runs).Error; err != nil {
 		return err
 	}
 	var source InterruptedResultSource
@@ -606,6 +606,9 @@ func (s *Service) backfillChildSessionIDs() error {
 	}
 	return nil
 }
+
+// Active reports how many runs this process is executing.
+func (s *Service) Active() int { return s.ctrl.Active() }
 
 func (s *Service) Shutdown() {
 	s.mu.Lock()

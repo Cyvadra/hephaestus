@@ -513,7 +513,7 @@ const docTemplate = `{
         },
         "/healthz": {
             "get": {
-                "description": "Reports process liveness and build version. This endpoint is public and touches no database.",
+                "description": "Reports process liveness, build version, and process id. This endpoint is public and touches no database.",
                 "produces": [
                     "application/json"
                 ],

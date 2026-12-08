@@ -226,6 +226,31 @@ func (s *Service) StartSteeringFallback(sourceRunID, sessionID, projectID uint, 
 	return run, true, nil
 }
 
+// TakeSteeringFallback removes and returns the instruction a finished
+// top-level run left unclaimed, for a caller that starts the follow-up turn
+// elsewhere, e.g. a draining process handing it to the leader. Subagent
+// runs are skipped, as in StartSteeringFallback.
+func (s *Service) TakeSteeringFallback(sourceRunID uint) (string, bool, error) {
+	if _, ok := s.steering.Get(sourceRunID); !ok {
+		return "", false, nil
+	}
+	source, err := s.Get(sourceRunID)
+	if err != nil {
+		return "", false, err
+	}
+	if source.SubagentRunID != nil {
+		return "", false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pending, ok := s.steering.Get(sourceRunID)
+	if !ok {
+		return "", false, nil
+	}
+	s.steering.Finish(sourceRunID)
+	return pending.Text, true, nil
+}
+
 // TakeSubagentSteering removes and returns steering a finished subagent child
 // run never claimed, so the executor can report it as undelivered.
 func (s *Service) TakeSubagentSteering(runID uint) (string, bool) {
@@ -736,6 +761,9 @@ func (s *Service) CancelSession(sessionID uint) error {
 	return s.Cancel(run.ID)
 }
 
+// Active reports how many runs this process is executing.
+func (s *Service) Active() int { return s.ctrl.Active() }
+
 // Shutdown interrupts all active worker contexts. Startup reconciliation owns
 // marking any unfinished persisted runs as interrupted.
 func (s *Service) Shutdown() {
@@ -749,12 +777,13 @@ func (s *Service) Shutdown() {
 	s.wg.Wait()
 }
 
-// Reconcile marks runs left active by a previous process as interrupted and
+// Reconcile marks runs left active by a process that is no longer alive as
+// interrupted (runs owned by live peers are skipped) and
 // retains partial output only for delegated child turns.
 func (s *Service) Reconcile() error {
 	finished := time.Now()
 	var runs []store.ChatRun
-	if err := s.db.Where("status IN ?", []store.ChatRunStatus{store.ChatRunPending, store.ChatRunRunning, store.ChatRunCancelling}).Find(&runs).Error; err != nil {
+	if err := s.db.Scopes(store.Orphaned).Where("status IN ?", []store.ChatRunStatus{store.ChatRunPending, store.ChatRunRunning, store.ChatRunCancelling}).Find(&runs).Error; err != nil {
 		return err
 	}
 	for index := range runs {

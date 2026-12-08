@@ -33,6 +33,8 @@ func (s JobRunStatus) IsTerminal() bool {
 // definition snapshot so historical logs stay meaningful after config changes.
 type JobRun struct {
 	ID uint `gorm:"primaryKey;autoIncrement"`
+	// OwnerInstance is the APIInstance executing this run.
+	OwnerInstance string `gorm:"size:64;index"`
 
 	JobName   string `gorm:"size:255;index"`
 	LocalDate string `gorm:"size:10"`

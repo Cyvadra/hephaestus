@@ -20,6 +20,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -31,6 +32,7 @@ import (
 	"github.com/Cyvadra/hephaestus/internal/chat"
 	"github.com/Cyvadra/hephaestus/internal/chatrun"
 	"github.com/Cyvadra/hephaestus/internal/command"
+	"github.com/Cyvadra/hephaestus/internal/instance"
 	"github.com/Cyvadra/hephaestus/internal/interaction"
 	"github.com/Cyvadra/hephaestus/internal/job"
 	"github.com/Cyvadra/hephaestus/internal/llm"
@@ -121,6 +123,18 @@ func main() {
 	if err != nil {
 		log.Fatalf("store: %v", err)
 	}
+	// Peers forward requests for runs this process owns to its loopback
+	// control listener; it keeps serving after a newer process takes over
+	// the public address.
+	controlListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		log.Fatalf("control listener: %v", err)
+	}
+	inst, err := instance.Register(db, instance.Options{ControlAddr: controlListener.Addr().String(), Version: version, Slot: cfg.InstanceSlot})
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	log.Printf("instance: registered %s (control %s)", inst.ID(), controlListener.Addr())
 	projects, err := project.New(db, cfg.ProjectsRoot)
 	if err != nil {
 		log.Fatalf("project: %v", err)
@@ -264,31 +278,25 @@ func main() {
 	notificationSource := toolevent.Combined{Subagents: subagentSvc, Tools: toolEvents}
 	workflowSvc := workflow.NewService(db, registryStore, toolReg, agentRunner, projects, notifier)
 	jobSvc := job.NewService(db, registryStore, workflowSvc, notifier)
-	if err := workflowSvc.Reconcile(); err != nil {
-		log.Fatalf("workflow: reconcile stale runs: %v", err)
-	}
-	if err := jobSvc.Reconcile(); err != nil {
-		log.Fatalf("job: reconcile stale runs: %v", err)
-	}
 
 	pipeline := chat.NewPipeline(db, registryStore, toolReg, pluginReg, llmClient, agentRunner, sessions, notifier, projects, interactions)
 	pipeline.SetNotificationSource(notificationSource)
 	chatRunSvc := chatrun.New(db).WithMaxEventBytes(cfg.ChatRunMaxEventBytes)
 	pipeline.SetSteeringSource(chatRunSvc)
-	if err := chatRunSvc.Reconcile(); err != nil {
-		log.Fatalf("chat runs: reconcile stale runs: %v", err)
-	}
-	if err := subagentSvc.Reconcile(chatRunSvc); err != nil {
-		log.Fatalf("subagents: reconcile stale runs: %v", err)
-	}
 	subagentExecutor := subagentexec.NewPipelineExecutor(db, sessions, pipeline, chatRunSvc, interactions)
 	subagentSvc.SetExecutor(subagentExecutor)
 	subagentSvc.SetLiveChild(subagentExecutor)
-	// Deliver any completions that finished while their parent session was
-	// idle (or that were rebuilt by subagent Reconcile above).
 	dispatcher := resume.New(db, sessions, notificationSource, chatRunSvc, pipeline)
-	subagentSvc.SetOnCompletion(dispatcher.Deliver)
-	toolEvents.SetOnRecorded(dispatcher.Deliver)
+	// A draining process must not start fresh turns for completions; the
+	// leader's periodic sweep delivers them from the durable outbox instead.
+	var draining atomic.Bool
+	deliver := func(sessionID uint) {
+		if !draining.Load() {
+			dispatcher.Deliver(sessionID)
+		}
+	}
+	subagentSvc.SetOnCompletion(deliver)
+	toolEvents.SetOnRecorded(deliver)
 	steeringFallback := func(sessionID uint) func(string) chatrun.Execute {
 		return func(text string) chatrun.Execute {
 			return func(turnCtx context.Context, onDelta func(chat.StreamEvent)) (*chatrun.Result, error) {
@@ -300,23 +308,38 @@ func main() {
 			}
 		}
 	}
+	peers := newPeerRouter(inst, chatRunSvc)
+	// startSteeringTurn starts the follow-up turn for steering text a run
+	// left unclaimed.
+	startSteeringTurn := func(sessionID uint, text string) error {
+		sessionRow, err := sessions.Get(sessionID)
+		if err != nil {
+			return fmt.Errorf("load session %d: %w", sessionID, err)
+		}
+		_, err = chatRunSvc.Start(sessionID, sessionRow.ProjectID, store.ChatRunMessage, map[string]any{"steering_fallback": true}, steeringFallback(sessionID)(text))
+		return err
+	}
 	chatRunSvc.SetOnRunEnded(func(chatRunID, sessionID uint, status store.ChatRunStatus) {
 		if status == store.ChatRunCancelled || status == store.ChatRunInterrupted {
 			subagentSvc.CancelByParentChatRun(chatRunID)
 		}
-		if sessionRow, err := sessions.Get(sessionID); err != nil {
+		if draining.Load() {
+			// Like completions, a draining process hands new turns to the
+			// leader so it can exit; it keeps the turn only when no other
+			// process leads.
+			handSteeringToLeader(peers, chatRunSvc, chatRunID, sessionID, startSteeringTurn)
+		} else if sessionRow, err := sessions.Get(sessionID); err != nil {
 			log.Printf("steering: load session %d for fallback: %v", sessionID, err)
 		} else if _, _, err := chatRunSvc.StartSteeringFallback(chatRunID, sessionID, sessionRow.ProjectID, map[string]any{"steering_fallback": true}, steeringFallback(sessionID)); err != nil {
 			log.Printf("steering: start fallback for run %d: %v", chatRunID, err)
 		}
-		dispatcher.Deliver(sessionID)
+		deliver(sessionID)
 	})
-	if err := dispatcher.Sweep(); err != nil {
-		log.Fatalf("subagents: sweep pending completions: %v", err)
-	}
 	commands := command.NewService(registryStore, toolReg, pluginReg, sessions, notifier, db, projects, interactions)
-	commands.SetRunCanceler(chatRunSvc.CancelSession)
-	commands.SetSteeringController(chatRunSvc.PutSteering, chatRunSvc.CancelSteering)
+	// Commands also arrive from external channels, which only the leader
+	// runs, so they reach runs a draining peer owns through peers.
+	commands.SetRunCanceler(peers.CancelSession)
+	commands.SetSteeringController(peers.PutSteering, peers.CancelSteering)
 	commands.SetCompactor(func(ctx context.Context, sessionID uint) (string, error) {
 		if _, err := chatRunSvc.ActiveForSession(sessionID); err == nil {
 			return "", fmt.Errorf("command: a run is active for this session; stop it before compacting")
@@ -332,20 +355,35 @@ func main() {
 	commands.SetSideQuestioner(func(ctx context.Context, sessionID uint, question string) (string, error) {
 		return pipeline.SideQuestion(ctx, sessionID, question, nil, false, nil)
 	})
-	var configuredChannels []channels.Channel
-	if cfg.QQAppID != "" {
-		qqChannel, err := channels.New("qq", channelqq.Config{
-			AppID: cfg.QQAppID, AppSecret: cfg.QQAppSecret, UserOpenID: cfg.QQUserOpenID,
-		})
-		if err != nil {
-			log.Fatalf("channel: configure qq: %v", err)
+	// Each leadership term gets fresh channel clients: a stopped channel
+	// service cannot be started again.
+	newChannels := func() (*channelruntime.Service, error) {
+		var configured []channels.Channel
+		if cfg.QQAppID != "" {
+			qqChannel, err := channels.New("qq", channelqq.Config{
+				AppID: cfg.QQAppID, AppSecret: cfg.QQAppSecret, UserOpenID: cfg.QQUserOpenID,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("configure qq: %w", err)
+			}
+			configured = append(configured, qqChannel)
 		}
-		configuredChannels = append(configuredChannels, qqChannel)
+		service := channelruntime.New(db, registryStore, sessions, pipeline, chatRunSvc, commands, projects, interactions, configured...)
+		service.SetImageTextWait(cfg.ChannelImageTextWait)
+		return service, nil
 	}
-	channelService := channelruntime.New(db, registryStore, sessions, pipeline, chatRunSvc, commands, projects, interactions, configuredChannels...)
-	channelService.SetImageTextWait(cfg.ChannelImageTextWait)
-	if err := channelService.Start(ctx); err != nil {
+	// Build the first term's service now so a bad channel configuration
+	// fails at startup rather than when leadership is acquired.
+	firstChannels, err := newChannels()
+	if err != nil {
 		log.Fatalf("channel: %v", err)
+	}
+	var channelsTaken atomic.Bool
+	channelsForTerm := func() (*channelruntime.Service, error) {
+		if !channelsTaken.Swap(true) {
+			return firstChannels, nil
+		}
+		return newChannels()
 	}
 	uploads, err := upload.New(upload.Config{
 		TextExtensions:     cfg.UploadTextExtensions,
@@ -368,13 +406,47 @@ func main() {
 	srv := server.New(authService, registryStore, sessions, pipeline, commands, projects, uploads, configs, workflowSvc, jobSvc, chatRunSvc, subagentSvc)
 	srv.SetSecureCookies(cfg.CookieSecure)
 	srv.SetVersion(version)
+	srv.SetRunOwners(inst)
+	srv.SetPeerToken(inst.ControlToken())
+	srv.SetSteeringFallbackStarter(startSteeringTurn)
 	scheduler := job.NewScheduler(jobSvc, registryStore, db, notifier)
-	var schedulerWG sync.WaitGroup
-	schedulerWG.Add(1)
-	go func() {
-		defer schedulerWG.Done()
-		scheduler.Run(ctx)
-	}()
+	// Process-wide singletons run only in the leader. During a deploy the
+	// old process holds leadership until it starts draining, then the new
+	// one takes over.
+	leaderCtx, stopLeader := context.WithCancel(ctx)
+	defer stopLeader()
+	leader := &leaderServices{
+		inst: inst, scheduler: scheduler, newChannels: channelsForTerm, dispatcher: dispatcher,
+		reconcile: func() error {
+			return errors.Join(
+				workflowSvc.Reconcile(), jobSvc.Reconcile(),
+				chatRunSvc.Reconcile(), subagentSvc.Reconcile(chatRunSvc),
+			)
+		},
+		orphans: func() (bool, error) { return store.HasOrphanedRuns(db) },
+	}
+	leader.start(leaderCtx)
+	drained := make(chan struct{})
+	// stopListenerHandoff is set once the public listener is up; a drain
+	// stops offering the socket to successors before closing it.
+	var stopListenerHandoff atomic.Pointer[func()]
+	go drainOnSignal(ctx, drainSignal(), cfg.DrainTimeout, func() {
+		draining.Store(true)
+		log.Printf("drain: handing traffic and leadership to the new process")
+		if stopHandoff := stopListenerHandoff.Load(); stopHandoff != nil {
+			(*stopHandoff)()
+		}
+		srv.StopPublic()
+		inst.MarkDraining()
+		stopLeader()
+		leader.wait()
+		inst.ReleaseLeadership()
+	}, func() int {
+		return chatRunSvc.Active() + subagentSvc.Active() + workflowSvc.Active() + jobSvc.Active()
+	}, func() {
+		close(drained)
+		stop()
+	})
 	var shutdownOnce sync.Once
 	shutdownWorkers := func() {
 		shutdownOnce.Do(func() {
@@ -394,17 +466,32 @@ func main() {
 		shutdownWorkers()
 	}()
 
-	if err := srv.Run(ctx, cfg.ListenAddr); err != nil {
+	publicListener, err := server.ListenShared(cfg.ListenAddr, cfg.HandoffSocket)
+	if err != nil {
+		log.Fatalf("server: listen %s: %v", cfg.ListenAddr, err)
+	}
+	if cfg.HandoffSocket != "" {
+		stopHandoff, err := server.ServeHandoff(publicListener, cfg.HandoffSocket)
+		if err != nil {
+			log.Fatalf("server: %v", err)
+		}
+		stopListenerHandoff.Store(&stopHandoff)
+	}
+	if err := srv.Serve(ctx, publicListener, controlListener); err != nil {
 		log.Printf("server: %v", err)
 	}
 	// The server returned after ctx was canceled: all worker cancellation has
 	// completed, so stop the remaining transport and scheduler infrastructure.
 	shutdownWorkers()
 	stop()
-	if err := channelService.Stop(context.Background()); err != nil {
-		log.Printf("channel shutdown: %v", err)
+	stopLeader()
+	leader.wait()
+	inst.Close()
+	select {
+	case <-drained:
+		log.Printf("drain: complete")
+	default:
 	}
-	schedulerWG.Wait()
 	if err := store.Close(db); err != nil {
 		log.Printf("store shutdown: %v", err)
 	}

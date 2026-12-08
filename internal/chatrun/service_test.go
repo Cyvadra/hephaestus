@@ -332,6 +332,41 @@ func TestReconcileRestoresInterruptedSnapshotToHistory(t *testing.T) {
 	}
 }
 
+func TestReconcileSkipsRunsOfLivePeers(t *testing.T) {
+	svc, db := newTestService(t)
+	projectID := testProjectID()
+	cleanupProjectRuns(t, db, projectID)
+	seedSession(t, db, projectID)
+	peer := store.APIInstance{ID: fmt.Sprintf("peer-%d", projectID), ControlAddr: "127.0.0.1:1", HeartbeatAt: time.Now()}
+	if err := db.Create(&peer).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Delete(&store.APIInstance{}, "id = ?", peer.ID) })
+	run := store.ChatRun{SessionID: projectID, ProjectID: projectID, Kind: store.ChatRunMessage, Status: store.ChatRunRunning, OwnerInstance: peer.ID}
+	if err := db.Create(&run).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// The peer is alive (it is draining after a deploy): leave its run alone.
+	if err := svc.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if current, err := svc.Get(run.ID); err != nil || current.Status != store.ChatRunRunning {
+		t.Fatalf("live peer's run = %+v err=%v, want running", current, err)
+	}
+
+	// The peer stopped heartbeating: its run is orphaned and reconciled.
+	if err := db.Model(&peer).Update("heartbeat_at", time.Now().Add(-2*store.InstanceStaleAfter)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if current, err := svc.Get(run.ID); err != nil || current.Status != store.ChatRunInterrupted {
+		t.Fatalf("dead peer's run = %+v err=%v, want interrupted", current, err)
+	}
+}
+
 func TestReconcileDoesNotRestoreOrdinaryRunSnapshotToHistory(t *testing.T) {
 	svc, db := newTestService(t)
 	projectID := testProjectID()

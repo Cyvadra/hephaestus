@@ -28,6 +28,9 @@ type TerminalRow interface {
 type Controller struct {
 	mu   sync.Mutex
 	ctrl map[uint]context.CancelFunc
+	// closed is set by Shutdown; runs registered afterwards are cancelled
+	// at once, so work started concurrently with shutdown still stops.
+	closed bool
 }
 
 // New creates an empty Controller.
@@ -36,11 +39,16 @@ func New() *Controller {
 }
 
 // Register records the cancel function for a run. Registering an existing id
-// replaces its handle.
+// replaces its handle. After Shutdown the run is cancelled immediately; it
+// is still recorded so the executor's deferred Release stays balanced.
 func (c *Controller) Register(id uint, cancel context.CancelFunc) {
 	c.mu.Lock()
 	c.ctrl[id] = cancel
+	closed := c.closed
 	c.mu.Unlock()
+	if closed {
+		cancel()
+	}
 }
 
 // Cancel cancels an active run. It does not remove the handle; the executor's
@@ -69,11 +77,21 @@ func (c *Controller) Release(id uint) {
 	}
 }
 
-// Shutdown cancels every active run. Used during process shutdown; workers
-// observe cancellation and finalize their run statuses.
+// Active reports how many runs currently hold a cancel handle. A draining
+// process polls it to learn when its in-flight work has finished.
+func (c *Controller) Active() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.ctrl)
+}
+
+// Shutdown cancels every active run and every run registered later. Used
+// during process shutdown; workers observe cancellation and finalize their
+// run statuses.
 func (c *Controller) Shutdown() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.closed = true
 	for _, cancel := range c.ctrl {
 		cancel()
 	}
