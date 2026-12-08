@@ -54,3 +54,6 @@ swagger.yaml
 /data/
 /generated/
 
+.claude/
+
+
