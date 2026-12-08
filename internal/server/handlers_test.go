@@ -230,3 +230,28 @@ func TestEmitRunDoneUsesStoredSendMessageResponse(t *testing.T) {
 		t.Fatalf("expected upload metadata, got %+v", response.Metadata)
 	}
 }
+
+func TestCommandHelpNeedsNoSession(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := newAuthService(t)
+	srv := New(svc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+
+	recorder := httptest.NewRecorder()
+	srv.engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/commands/help", nil))
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d, want 401", recorder.Code)
+	}
+
+	recorder = httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/commands/help", nil)
+	request.AddCookie(loginCookie(t, svc))
+	srv.engine.ServeHTTP(recorder, request)
+
+	var body struct{ Help string }
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if recorder.Code != http.StatusOK || body.Help != command.HelpText() || !strings.Contains(body.Help, "/btw <question>") {
+		t.Fatalf("unexpected help response: status %d, body %s", recorder.Code, recorder.Body.String())
+	}
+}

@@ -9,9 +9,9 @@ interface Props {
 }
 
 /**
- * Renders an ephemeral /btw answer next to the conversation it was asked
- * about. The card is presentation-only: it is never part of the message
- * tree, so it cannot be reloaded or replayed.
+ * Renders an ephemeral /btw answer at the end of the transcript. The card is
+ * presentation-only: it is never part of the message tree, so it cannot be
+ * reloaded or replayed.
  */
 export default function BtwAnswerCard({ answer, onDismiss }: Props) {
   const { t } = useTranslation()

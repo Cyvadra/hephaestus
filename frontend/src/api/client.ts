@@ -103,6 +103,9 @@ export const sendCommand = (sessionId: number, text: string) =>
     body: JSON.stringify({ text }),
   })
 
+export const getCommandHelp = () =>
+  fetchJSON<{ help: string }>(`${BASE}/commands/help`)
+
 export const getHistory = (sessionId: number, signal?: AbortSignal) =>
   fetchJSON<HistoryResponse>(`${BASE}/sessions/${sessionId}/history`, { signal })
 
@@ -126,7 +129,8 @@ export const getActiveChatRun = async (sessionId: number, signal?: AbortSignal):
 
 export const getSteering = async (sessionId: number): Promise<SteeringResponse | null> => {
   const res = await authFetch(`${BASE}/sessions/${sessionId}/chat-run/steering`)
-  if (res.status === 204) return null
+  // 204 means a run is active with nothing queued; 404 means no run is active.
+  if (res.status === 204 || res.status === 404) return null
   await ensureOk(res)
   return res.json() as Promise<SteeringResponse>
 }

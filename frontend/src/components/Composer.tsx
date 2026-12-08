@@ -11,7 +11,8 @@ interface Props {
   onSend: (text: string, files: File[]) => void
   commandHelp: string | null
   commandHelpLoading: boolean
-  onCommandHelpRequest: () => void
+  commandHelpFailed: boolean
+  onCommandHelpRequest: (retry?: boolean) => void
   onStop: () => void
   steeringMode: SteeringMode
   onSteeringModeChange: (mode: SteeringMode) => void
@@ -54,7 +55,7 @@ function getStoredSendShortcut(): SendShortcut {
   return sendShortcutChoices.includes(stored as SendShortcut) ? stored as SendShortcut : 'enter'
 }
 
-export default function Composer({ focusKey, onSend, commandHelp, commandHelpLoading, onCommandHelpRequest, onStop, steeringMode, onSteeringModeChange, pendingSteering, onCancelSteering, disabled, files, onFilesChange, generationOptions, webSearchAvailable, onReasoningEffortChange, onWebSearchToggle, toolGroups, activeToolGroups, onToolGroupToggle, plugins = [], pluginDescriptions = {}, activePlugins = [], onPluginToggle, authorizationMode, onAuthorizationModeChange, steeringOnly = false }: Props) {
+export default function Composer({ focusKey, onSend, commandHelp, commandHelpLoading, commandHelpFailed, onCommandHelpRequest, onStop, steeringMode, onSteeringModeChange, pendingSteering, onCancelSteering, disabled, files, onFilesChange, generationOptions, webSearchAvailable, onReasoningEffortChange, onWebSearchToggle, toolGroups, activeToolGroups, onToolGroupToggle, plugins = [], pluginDescriptions = {}, activePlugins = [], onPluginToggle, authorizationMode, onAuthorizationModeChange, steeringOnly = false }: Props) {
   const { t } = useTranslation()
   const [text, setText] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -95,6 +96,40 @@ export default function Composer({ focusKey, onSend, commandHelp, commandHelpLoa
   const handleTextChange = (value: string) => {
     setText(value)
     if (!steeringOnly && value.trimStart().startsWith('/')) onCommandHelpRequest()
+  }
+
+  const renderCommandSuggestions = () => {
+    if (commandHelpLoading) return <span className="command-suggestions-status">{t('chat.command.loading')}</span>
+    if (commandHelpFailed) {
+      return (
+        <button type="button" className="command-suggestions-status" onClick={() => onCommandHelpRequest(true)}>
+          {t('chat.command.failed')}
+        </button>
+      )
+    }
+    if (commandSuggestions.length === 0) return <span className="command-suggestions-status">{t('chat.command.unavailable')}</span>
+    return commandSuggestions.map(command => {
+      const [name, ...description] = command.split(' - ')
+      const isMatch = matchedCommands.includes(command)
+      const isFirstMatch = command === matchedCommands[0]
+      return (
+        <button
+          type="button"
+          role="option"
+          aria-selected={isMatch}
+          className={isMatch ? 'matched' : undefined}
+          ref={isFirstMatch ? firstMatchedCommandRef : undefined}
+          key={command}
+          onClick={() => {
+            setText(name)
+            textareaRef.current?.focus()
+          }}
+        >
+          <code>{name}</code>
+          {description.length > 0 && <span>{description.join(' - ')}</span>}
+        </button>
+      )
+    })
   }
 
   const submit = () => {
@@ -194,30 +229,7 @@ export default function Composer({ focusKey, onSend, commandHelp, commandHelpLoa
         )}
         {isCommand && (
           <div className="command-suggestions" role="listbox" aria-label={t('chat.command.suggestions')}>
-            {commandHelpLoading ? <span className="command-suggestions-status">{t('chat.command.loading')}</span> : commandSuggestions.length > 0 ? (
-              commandSuggestions.map(command => {
-                const [name, ...description] = command.split(' - ')
-                const isMatch = matchedCommands.includes(command)
-                const isFirstMatch = command === matchedCommands[0]
-                return (
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={isMatch}
-                    className={isMatch ? 'matched' : undefined}
-                    ref={isFirstMatch ? firstMatchedCommandRef : undefined}
-                    key={command}
-                    onClick={() => {
-                      setText(name)
-                      textareaRef.current?.focus()
-                    }}
-                  >
-                    <code>{name}</code>
-                    {description.length > 0 && <span>{description.join(' - ')}</span>}
-                  </button>
-                )
-              })
-            ) : commandHelp ? <span className="command-suggestions-status">{t('chat.command.unavailable')}</span> : <span className="command-suggestions-status">{t('chat.command.pendingSession')}</span>}
+            {renderCommandSuggestions()}
           </div>
         )}
         <div className="composer-input-row">

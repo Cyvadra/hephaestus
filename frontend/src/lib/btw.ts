@@ -5,8 +5,6 @@ export interface BtwAnswer {
   text: string
   status: 'streaming' | 'done' | 'error'
   error?: string
-  /** Last completed assistant message the answer is visually attached to. */
-  anchorMessageId: number | null
 }
 
 /**

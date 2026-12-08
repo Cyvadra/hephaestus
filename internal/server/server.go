@@ -118,6 +118,7 @@ func New(authService *auth.Service, registries *registry.Store, sessions *sessio
 	api.GET("/sessions/:id/subagent-runs", s.listSubagentRuns)
 	api.GET("/subagent-runs/:id", s.getSubagentRun)
 	api.POST("/subagent-runs/:id/cancel", s.cancelSubagentRun)
+	api.GET("/commands/help", s.commandHelp)
 	api.GET("/concierges", s.listConcierges)
 	api.GET("/projects", s.listProjects)
 	api.POST("/projects", s.createProject)

@@ -193,7 +193,7 @@ http://127.0.0.1:5173
 3. Start chatting; the model acts within the current Session's identity, context, Project, and tool boundaries.
 4. Use slash commands to inspect or adjust the current runtime environment.
 
-These local commands are not written to the chat history and are never sent to the model:
+These local commands are not written to the chat history and are never sent to the model. In the web composer, typing `/` opens the command list with descriptions (available in a new chat and while a turn is streaming; `/btw` itself needs an existing conversation); matches are highlighted as you type. A `/btw` answer appears as a dismissible card at the bottom of the chat.
 
 | Command | Purpose |
 | --- | --- |

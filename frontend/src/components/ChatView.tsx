@@ -3,7 +3,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useCal
 import { useSearchParams } from 'react-router-dom'
 import { ArrowDown, ChevronDown, ChevronUp, UploadCloud, Zap } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { cancelChatRun, cancelSteering, cancelSubagentRun, createSession, editAssistantMessage, forkSessionAtMessage, getActiveChatRun, getConfigurationCatalog, getHistory, getSteering, getSubagentRun, listConcierges, putSteering, respondToInteraction, respondToQuestions, sendCommand, setAutomaticApproval, updateSession } from '../api/client'
+import { cancelChatRun, cancelSteering, cancelSubagentRun, createSession, editAssistantMessage, forkSessionAtMessage, getActiveChatRun, getCommandHelp, getConfigurationCatalog, getHistory, getSteering, getSubagentRun, listConcierges, putSteering, respondToInteraction, respondToQuestions, sendCommand, setAutomaticApproval, updateSession } from '../api/client'
 import { streamBtwQuestion, streamContinue, streamMessage, streamRegenerate, streamRun, type StreamEvent } from '../api/stream'
 import type { ChatMessage, ChatRun, ConciergeItem, GenerationOptions, InteractionRequest, PermissionInteractionRequest, QuestionsInteractionRequest, ReasoningEffort, ReplayedMessage, SendMessageResponse, Session, SessionTarget, SteeringMode, StreamToolCall, SubagentRunDetail, UploadResult } from '../api/types'
 import { activePath, buildById, buildChildrenMap } from '../lib/tree'
@@ -196,6 +196,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   const [replayedMessages, setReplayedMessages] = useState<ReplayedMessage[]>([])
   const [commandHelp, setCommandHelp] = useState<string | null>(null)
   const [commandHelpLoading, setCommandHelpLoading] = useState(false)
+  const [commandHelpFailed, setCommandHelpFailed] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [uploadWarnings, setUploadWarnings] = useState<string[]>([])
   const [pendingFiles, setPendingFiles] = useState<File[]>([])
@@ -380,8 +381,12 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     if (!isCurrent()) return false
     if (leafId != null && !selectedBranchRef.current) setLocalLeafId(leafId)
     clearStreamingPresentation()
+    // A pending instruction belongs to the run that just ended; re-read the
+    // server so an unclaimed instruction stops showing as cancellable and a
+    // successor run's state is picked up.
+    void refreshSteering(targetSessionId)
     return true
-  }, [clearStreamingPresentation, loadHistory, stuckRef])
+  }, [clearStreamingPresentation, loadHistory, refreshSteering, stuckRef])
 
   // Automatic approval is runtime state on the server, so a draft always starts
   // from the asking default and only carries "allow all" into createSession.
@@ -617,20 +622,22 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     persistGenerationOptions({ ...generationOptions, webSearch: enabled })
   }, [activeSession, enableWebToolGroup, generationOptions, newSessionConcierge, persistGenerationOptions])
 
-  const handleCommandHelpRequest = useCallback(async () => {
-    if (commandHelp || commandHelpLoading || resolvedSessionId == null || streaming) return
+  // The command list is static and needs no session, so it loads once and
+  // works in a new chat or while a turn is streaming. After a failure only the
+  // explicit retry fetches again, so typing does not hammer a failing endpoint.
+  const handleCommandHelpRequest = useCallback(async (retry = false) => {
+    if (commandHelp != null || commandHelpLoading || (commandHelpFailed && !retry)) return
     setCommandHelpLoading(true)
+    setCommandHelpFailed(false)
     try {
-      const data = await sendCommand(resolvedSessionId, '/help')
-      if (data.command_response) {
-        setCommandHelp(data.command_response)
-      }
-    } catch (cause) {
-      setError(String(cause))
+      const data = await getCommandHelp()
+      setCommandHelp(data.help)
+    } catch {
+      setCommandHelpFailed(true)
     } finally {
       setCommandHelpLoading(false)
     }
-  }, [commandHelp, commandHelpLoading, resolvedSessionId, streaming])
+  }, [commandHelp, commandHelpFailed, commandHelpLoading])
 
   const handleToolGroupToggle = useCallback((toolGroup: string, active: boolean) =>
     toggleSessionSetting('toolgroup', 'tool_groups', toolGroup, active), [toggleSessionSetting])
@@ -685,8 +692,6 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
       setError(t('chat.btw.requiresSession'))
       return
     }
-    const anchorMessageId = [...path].reverse()
-      .find(message => message.Role === 'assistant' && message.Status !== 'incomplete')?.ID ?? null
     const epoch = viewEpochRef.current
 
     btwAbortRef.current?.abort()
@@ -694,7 +699,9 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     btwAbortRef.current = controller
     const id = ++btwSeqRef.current
     setError(null)
-    setBtwAnswer({ id, sessionId: targetSessionId, question, text: '', status: 'streaming', anchorMessageId })
+    setBtwAnswer({ id, sessionId: targetSessionId, question, text: '', status: 'streaming' })
+    // The card renders at the bottom; follow it there.
+    setStuck(true)
     const update = (patch: (answer: BtwAnswer) => BtwAnswer) =>
       setBtwAnswer(current => current && current.id === id ? patch(current) : current)
 
@@ -711,14 +718,8 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     } finally {
       if (btwAbortRef.current === controller) btwAbortRef.current = null
     }
-  }, [resolvedSessionId, path, localLeafId, t])
+  }, [resolvedSessionId, localLeafId, t, setStuck])
 
-  const btwAnchorIndex = useMemo(() => {
-    if (!btwAnswer || btwAnswer.anchorMessageId == null) return -1
-    return displayMessages.findIndex(item =>
-      item.message.ID === btwAnswer.anchorMessageId ||
-      item.processMessages?.some(message => message.ID === btwAnswer.anchorMessageId))
-  }, [btwAnswer, displayMessages])
   const userMessageNavigationItems = useMemo(() => {
     const items: UserMessageNavigationItem[] = displayMessages
       .filter(item => item.message.Role === 'user')
@@ -1422,18 +1423,8 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
                     : undefined}
                 />
               )}
-              {btwAnswer && btwAnchorIndex === idx && (
-                <BtwAnswerCard answer={btwAnswer} onDismiss={dismissBtwAnswer} />
-              )}
             </Fragment>
           ))
-        )}
-        {/* Fall back to the end of the transcript when the anchor is absent:
-            either the answer is unanchored or a branch switch took its
-            anchor off the active path while the stream is still running. The
-            card must stay reachable so its Stop control remains available. */}
-        {btwAnswer && btwAnchorIndex === -1 && (
-          <BtwAnswerCard answer={btwAnswer} onDismiss={dismissBtwAnswer} />
         )}
         {optimisticUserMessage && (
           <div className="optimistic-message">
@@ -1450,6 +1441,10 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
           <div className="message-row assistant">
       <GenerationProgress content={streamingText} activities={streamingActivities} onRespondToPermission={handlePermissionResponse} onRespondToQuestions={handleQuestionsResponse} authorizationMode={authorizationMode} onAutoApprovePermission={handleAutomaticPermissionApproval} />
           </div>
+        )}
+        {/* The /btw card always sits at the bottom of the transcript. */}
+        {btwAnswer && (
+          <BtwAnswerCard answer={btwAnswer} onDismiss={dismissBtwAnswer} />
         )}
         {commandResponse && (
           <div className="command-block">{commandResponse}</div>
@@ -1493,6 +1488,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         onSend={(text, files) => handleSend(text, files)}
         commandHelp={commandHelp}
         commandHelpLoading={commandHelpLoading}
+        commandHelpFailed={commandHelpFailed}
         onCommandHelpRequest={handleCommandHelpRequest}
         disabled={streaming}
         onStop={stopActiveRun}

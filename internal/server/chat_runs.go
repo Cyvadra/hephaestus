@@ -491,3 +491,9 @@ func emitRunDone(emit func(string, any), run *store.ChatRun) {
 	done.Response = response
 	emit("done", done)
 }
+
+// commandHelp serves the static slash-command listing; it needs no session,
+// so the web composer can show it in a new chat or while a turn streams.
+func (s *Server) commandHelp(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"help": command.HelpText()})
+}

@@ -58,8 +58,8 @@ export const resources = {
           hint: '斜杠命令：回复不会写入普通历史记录。',
           suggestions: '斜杠命令建议',
           loading: '正在加载命令…',
+          failed: '命令加载失败，点击重试',
           unavailable: '没有可用命令',
-          pendingSession: '当前会话创建后将加载命令',
         },
         btw: {
           label: '顺便一问',
@@ -371,8 +371,8 @@ export const resources = {
           hint: 'Slash commands are not saved in normal chat history.',
           suggestions: 'Slash command suggestions',
           loading: 'Loading commands…',
+          failed: 'Failed to load commands — click to retry',
           unavailable: 'No commands available',
-          pendingSession: 'Commands will load after this session is created',
         },
         btw: {
           label: 'By the way',

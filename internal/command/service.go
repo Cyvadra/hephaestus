@@ -1280,3 +1280,7 @@ func removeAll(existing, remove []string) []string {
 	}
 	return out
 }
+
+// HelpText returns the static /help listing so clients can show the command
+// list without a session.
+func HelpText() string { return helpText }
