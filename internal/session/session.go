@@ -170,7 +170,9 @@ func (s *Service) Update(sessionID uint, patch Patch) (*store.Session, error) {
 		if patch.EnableWebSearch != nil {
 			updated.EnableWebSearch = patch.EnableWebSearch
 		}
-		return tx.Save(&updated).Error
+		// auto_approve is owned by the interaction store; never write back
+		// the value read above, or a concurrent toggle would be undone.
+		return tx.Omit("auto_approve").Save(&updated).Error
 	})
 	if err != nil {
 		return nil, fmt.Errorf("session: update %d: %w", sessionID, err)

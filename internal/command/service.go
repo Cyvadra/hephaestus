@@ -90,14 +90,13 @@ func (s *Service) AutoApprove(sessionID uint) bool {
 }
 
 // SetAutoApprove changes whether permission requests for sessionID are
-// automatically approved. Like every other authorization change it applies to
-// the current runtime only, so a policy seeded at session creation does not
-// outlive a restart.
-func (s *Service) SetAutoApprove(sessionID uint, enabled bool) {
+// automatically approved. The policy is persisted with the session, so it
+// survives restarts and is shared by every process.
+func (s *Service) SetAutoApprove(sessionID uint, enabled bool) error {
 	if s.interactions == nil {
-		return
+		return nil
 	}
-	s.interactions.SetAutoApprove(sessionID, enabled)
+	return s.interactions.SetAutoApprove(sessionID, enabled)
 }
 
 type cancelRegistration struct {

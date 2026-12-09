@@ -16,7 +16,7 @@ func LocalControls(m *Manager) Controls {
 		Pending:          func(id uint) (Request, bool, error) { r, ok := m.Pending(id); return r, ok, nil },
 		RespondQuestions: m.RespondQuestions, RespondPermission: m.RespondPermission,
 		EnableAutoApprove: m.EnableAutoApprove,
-		SetAutoApprove:    func(id uint, enabled bool) error { m.SetAutoApprove(id, enabled); return nil },
+		SetAutoApprove:    m.SetAutoApprove,
 	}
 }
 

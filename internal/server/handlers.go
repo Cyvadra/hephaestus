@@ -93,10 +93,12 @@ func (s *Server) createSession(c *gin.Context) {
 		internalError(c, err)
 		return
 	}
-	// Authorization is runtime state that lives in the interaction manager
-	// rather than the session row, so it is applied after creation and is
-	// reported back by GET /sessions/{id}/history.
-	s.commands.SetAutoApprove(sess.ID, req.AutoApprove)
+	// The auto-approve policy is written through the interaction manager
+	// after creation and is reported back by GET /sessions/{id}/history.
+	if err := s.commands.SetAutoApprove(sess.ID, req.AutoApprove); err != nil {
+		internalError(c, err)
+		return
+	}
 	c.JSON(http.StatusCreated, sess)
 }
 

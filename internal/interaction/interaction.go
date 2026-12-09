@@ -141,21 +141,23 @@ func (m *Manager) RegisterSubagent(childSessionID, parentSessionID uint) {
 }
 
 // SetAutoApprove changes whether permission requests in sessionID are
-// automatically approved.
-func (m *Manager) SetAutoApprove(sessionID uint, enabled bool) {
+// automatically approved. With a store, the change is durable and an error
+// means the previous policy is still in effect.
+func (m *Manager) SetAutoApprove(sessionID uint, enabled bool) error {
 	if m.store != nil {
 		if err := m.store.SetAutoApprove(sessionID, enabled); err != nil {
-			log.Printf("interaction: persist auto-approve for session %d: %v", sessionID, err)
+			return fmt.Errorf("interaction: persist auto-approve for session %d: %w", sessionID, err)
 		}
-		return
+		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if enabled {
 		m.autoApprove[sessionID] = true
-		return
+		return nil
 	}
 	delete(m.autoApprove, sessionID)
+	return nil
 }
 
 // EnableAutoApprove enables automatic approval and approves the request, if

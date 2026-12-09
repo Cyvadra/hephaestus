@@ -57,7 +57,7 @@ func (s *Server) peerRespondInteraction(c *gin.Context) {
 	case "enable":
 		err = s.peerInteractions.EnableAutoApprove(id)
 	case "set":
-		s.peerInteractions.SetAutoApprove(id, req.Enabled)
+		err = s.peerInteractions.SetAutoApprove(id, req.Enabled)
 	default:
 		badRequest(c, errors.New("unknown interaction operation"))
 		return
