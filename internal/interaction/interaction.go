@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -105,7 +106,20 @@ type Manager struct {
 	changed     map[uint]chan struct{}
 	autoApprove map[uint]bool
 	parent      map[uint]uint
+	// store, when set, holds the auto-approve policy durably; autoApprove
+	// is then unused, so every instance reads the same value.
+	store AutoApproveStore
 }
+
+// AutoApproveStore persists per-session automatic approval.
+type AutoApproveStore interface {
+	AutoApprove(sessionID uint) (bool, error)
+	SetAutoApprove(sessionID uint, enabled bool) error
+}
+
+// SetStore makes the auto-approve policy durable and shared across
+// processes. Call before the manager is used.
+func (m *Manager) SetStore(store AutoApproveStore) { m.store = store }
 
 func NewManager() *Manager {
 	return &Manager{
@@ -127,8 +141,14 @@ func (m *Manager) RegisterSubagent(childSessionID, parentSessionID uint) {
 }
 
 // SetAutoApprove changes whether permission requests in sessionID are
-// automatically approved. The setting applies only to this runtime.
+// automatically approved.
 func (m *Manager) SetAutoApprove(sessionID uint, enabled bool) {
+	if m.store != nil {
+		if err := m.store.SetAutoApprove(sessionID, enabled); err != nil {
+			log.Printf("interaction: persist auto-approve for session %d: %v", sessionID, err)
+		}
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if enabled {
@@ -141,8 +161,15 @@ func (m *Manager) SetAutoApprove(sessionID uint, enabled bool) {
 // EnableAutoApprove enables automatic approval and approves the request, if
 // any, currently awaiting a response in sessionID.
 func (m *Manager) EnableAutoApprove(sessionID uint) error {
+	if m.store != nil {
+		if err := m.store.SetAutoApprove(sessionID, true); err != nil {
+			return fmt.Errorf("interaction: persist auto-approve: %w", err)
+		}
+	}
 	m.mu.Lock()
-	m.autoApprove[sessionID] = true
+	if m.store == nil {
+		m.autoApprove[sessionID] = true
+	}
 	p := m.pending[sessionID]
 	m.mu.Unlock()
 	if p == nil {
@@ -164,8 +191,22 @@ func (m *Manager) EnableAutoApprove(sessionID uint) error {
 // automatically approved.
 func (m *Manager) AutoApprove(sessionID uint) bool {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.autoApprovedLocked(sessionID)
+	local := m.autoApprovedLocked(sessionID)
+	m.mu.Unlock()
+	return local || m.storedAutoApprove(sessionID)
+}
+
+// storedAutoApprove reads the durable policy; it is called without m.mu.
+func (m *Manager) storedAutoApprove(sessionID uint) bool {
+	if m.store == nil {
+		return false
+	}
+	enabled, err := m.store.AutoApprove(sessionID)
+	if err != nil {
+		log.Printf("interaction: read auto-approve for session %d: %v", sessionID, err)
+		return false
+	}
+	return enabled
 }
 
 func (m *Manager) autoApprovedLocked(sessionID uint) bool {
@@ -185,6 +226,9 @@ func (m *Manager) autoApprovedLocked(sessionID uint) bool {
 // approves, denies, or the enclosing turn context is canceled.
 func (m *Manager) RequestPermission(ctx context.Context, sessionID uint, title, details string) error {
 	for {
+		if m.storedAutoApprove(sessionID) {
+			return nil
+		}
 		m.mu.Lock()
 		if m.autoApprovedLocked(sessionID) {
 			m.mu.Unlock()
@@ -239,11 +283,19 @@ func (m *Manager) RequestPermission(ctx context.Context, sessionID uint, title, 
 
 // Respond applies the user's decision to the currently visible request.
 func (m *Manager) Respond(sessionID uint, approved bool) error {
+	return m.RespondPermission(sessionID, 0, approved)
+}
+
+// RespondPermission targets the original prompt; zero selects the current one for commands.
+func (m *Manager) RespondPermission(sessionID uint, requestID uint64, approved bool) error {
 	m.mu.Lock()
 	p, ok := m.pending[sessionID]
 	m.mu.Unlock()
 	if !ok {
 		return ErrNoPending
+	}
+	if requestID != 0 && p.request.ID != requestID {
+		return ErrRequestMismatch
 	}
 	if p.request.Kind != "permission" {
 		return ErrInvalidResponse

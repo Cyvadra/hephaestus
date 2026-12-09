@@ -59,25 +59,29 @@ const (
 // Service dispatches slash commands against the platform's static registry
 // and runtime store.
 type Service struct {
-	registries     *registry.Store
-	toolReg        *toolkit.Registry
-	pluginReg      *plugin.Registry
-	sessions       *session.Service
-	notifier       *notify.Notifier
-	db             *gorm.DB
-	projects       *project.Service
-	interactions   *interaction.Manager
-	runCanceler    func(uint) error
-	putSteering    func(uint, string, steering.Mode) (steering.Outcome, uint, error)
-	cancelSteering func(uint) (bool, error)
-	compactor      func(context.Context, uint) (string, error)
-	sideQuestioner func(context.Context, uint, string) (string, error)
+	registries          *registry.Store
+	toolReg             *toolkit.Registry
+	pluginReg           *plugin.Registry
+	sessions            *session.Service
+	notifier            *notify.Notifier
+	db                  *gorm.DB
+	projects            *project.Service
+	interactions        *interaction.Manager
+	interactionControls interaction.Controls
+	runCanceler         func(uint) error
+	putSteering         func(uint, string, steering.Mode) (steering.Outcome, uint, error)
+	cancelSteering      func(uint) (bool, error)
+	compactor           func(context.Context, uint) (string, error)
+	sideQuestioner      func(context.Context, uint, string) (string, error)
 
 	mu       sync.Mutex
 	lastList map[uint]map[Kind][]string
 	cancels  map[uint]cancelRegistration
 	nextTurn uint64
 }
+
+// SetInteractionControls installs owner-routed runtime controls before serving.
+func (s *Service) SetInteractionControls(c interaction.Controls) { s.interactionControls = c }
 
 // AutoApprove reports whether permission requests are automatically approved
 // for sessionID.
@@ -135,16 +139,17 @@ type ReplayedMessage struct {
 // NewService wires the command dispatcher to its dependencies.
 func NewService(registries *registry.Store, toolReg *toolkit.Registry, pluginReg *plugin.Registry, sessions *session.Service, notifier *notify.Notifier, db *gorm.DB, projects *project.Service, interactions *interaction.Manager) *Service {
 	return &Service{
-		registries:   registries,
-		toolReg:      toolReg,
-		pluginReg:    pluginReg,
-		sessions:     sessions,
-		notifier:     notifier,
-		db:           db,
-		projects:     projects,
-		interactions: interactions,
-		lastList:     map[uint]map[Kind][]string{},
-		cancels:      map[uint]cancelRegistration{},
+		registries:          registries,
+		toolReg:             toolReg,
+		pluginReg:           pluginReg,
+		sessions:            sessions,
+		notifier:            notifier,
+		db:                  db,
+		projects:            projects,
+		interactions:        interactions,
+		interactionControls: interaction.LocalControls(interactions),
+		lastList:            map[uint]map[Kind][]string{},
+		cancels:             map[uint]cancelRegistration{},
 	}
 }
 
@@ -407,18 +412,20 @@ func (s *Service) interact(sessionID uint, args []string) (string, error) {
 	}
 	switch args[0] {
 	case interactionAutoApprove:
-		if err := s.interactions.EnableAutoApprove(sessionID); err != nil {
+		if err := s.interactionControls.EnableAutoApprove(sessionID); err != nil {
 			return "", err
 		}
 		return autoApproveEnabledResponse, nil
 	case interactionCancelAutoApprove:
-		s.interactions.SetAutoApprove(sessionID, false)
+		if err := s.interactionControls.SetAutoApprove(sessionID, false); err != nil {
+			return "", err
+		}
 		return autoApproveDisabledResponse, nil
 	case interactionApprove, interactionDeny:
 	default:
 		return "", errors.New(interactionUsage)
 	}
-	if err := s.interactions.Respond(sessionID, args[0] == interactionApprove); err != nil {
+	if err := s.interactionControls.RespondPermission(sessionID, 0, args[0] == interactionApprove); err != nil {
 		if errors.Is(err, interaction.ErrNoPending) {
 			return "", fmt.Errorf("command: no interaction is awaiting a response")
 		}

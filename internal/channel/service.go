@@ -52,18 +52,19 @@ const (
 // message stack. Approval responses bypass the stack because the active turn
 // is blocked waiting for them.
 type Service struct {
-	db            *gorm.DB
-	registries    *registry.Store
-	sessions      *session.Service
-	pipeline      *chat.Pipeline
-	chatRuns      *chatrun.Service
-	commands      *command.Service
-	projects      *project.Service
-	interactions  *interaction.Manager
-	channels      []channels.Channel
-	timeout       time.Duration
-	textImageWait time.Duration
-	imageTextWait time.Duration
+	db                  *gorm.DB
+	registries          *registry.Store
+	sessions            *session.Service
+	pipeline            *chat.Pipeline
+	chatRuns            *chatrun.Service
+	commands            *command.Service
+	projects            *project.Service
+	interactions        *interaction.Manager
+	interactionControls interaction.Controls
+	channels            []channels.Channel
+	timeout             time.Duration
+	textImageWait       time.Duration
+	imageTextWait       time.Duration
 
 	mu       sync.Mutex
 	queues   map[string]chan channels.InboundMessage
@@ -86,11 +87,15 @@ func New(db *gorm.DB, registries *registry.Store, sessions *session.Service, pip
 		db: db, registries: registries, sessions: sessions, pipeline: pipeline,
 		chatRuns: chatRuns,
 		commands: commands, projects: projects, interactions: interactions,
-		channels: configured, timeout: defaultApprovalTimeout,
+		interactionControls: interaction.LocalControls(interactions),
+		channels:            configured, timeout: defaultApprovalTimeout,
 		textImageWait: defaultTextImageWait, imageTextWait: 30 * time.Second,
 		queues: map[string]chan channels.InboundMessage{}, pending: map[string]pendingInteraction{},
 	}
 }
+
+// SetInteractionControls installs owner-routed runtime controls before serving.
+func (s *Service) SetInteractionControls(c interaction.Controls) { s.interactionControls = c }
 
 // SetImageTextWait configures how long an image-only event waits for a
 // following text event before the image hint is sent to the model.
@@ -141,6 +146,14 @@ func (s *Service) handleInbound(ctx context.Context, message channels.InboundMes
 		s.processAutomaticApproval(ctx, message, autoApproval)
 		return
 	}
+	if !isPriorityCommand(message.Content) {
+		if err := s.recoverPending(message); err != nil {
+			if external := s.findChannel(message.Channel); external != nil {
+				_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: "Could not check pending interaction: " + err.Error()})
+			}
+			return
+		}
+	}
 	s.mu.Lock()
 	if isPriorityCommand(message.Content) {
 		if isStopCommand(message.Content) {
@@ -167,7 +180,7 @@ func (s *Service) handleInbound(ctx context.Context, message channels.InboundMes
 			delete(s.pending, key)
 			s.mu.Unlock()
 			answers := parseQuestionAnswers(pending.questions, message.Content)
-			err := s.interactions.RespondQuestions(pending.sessionID, pending.requestID, answers)
+			err := s.interactionControls.RespondQuestions(pending.sessionID, pending.requestID, answers)
 			if err == nil {
 				return
 			}
@@ -194,7 +207,22 @@ func (s *Service) handleInbound(ctx context.Context, message channels.InboundMes
 		}
 		delete(s.pending, key)
 		s.mu.Unlock()
-		_ = s.interactions.Respond(pending.sessionID, isApproval(message.Content))
+		if err := s.interactionControls.RespondPermission(pending.sessionID, pending.requestID, isApproval(message.Content)); err != nil {
+			if errors.Is(err, interaction.ErrNoPending) || errors.Is(err, interaction.ErrRequestMismatch) {
+				// Already answered (e.g. via /interact) or cancelled: this is
+				// an ordinary chat message, so queue it normally.
+				s.mu.Lock()
+				goto enqueue
+			}
+			s.mu.Lock()
+			if _, exists := s.pending[key]; !exists {
+				s.pending[key] = pending
+			}
+			s.mu.Unlock()
+			if external := s.findChannel(message.Channel); external != nil {
+				_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: "Could not deliver approval: " + err.Error()})
+			}
+		}
 		return
 	}
 enqueue:
@@ -230,7 +258,7 @@ func isPriorityCommand(text string) bool {
 		return false
 	}
 	switch fields[0] {
-	case "/stop", "/steer", "/btw":
+	case "/stop", "/steer", "/btw", "/interact":
 		return true
 	default:
 		return false
@@ -593,7 +621,7 @@ func (s *Service) beginApproval(ctx context.Context, external channels.Channel, 
 		}
 		s.mu.Unlock()
 		if ok && pending.requestID == request.ID {
-			_ = s.interactions.Respond(request.SessionID, true)
+			_ = s.interactionControls.RespondPermission(request.SessionID, request.ID, true)
 		}
 	})
 }
@@ -742,9 +770,9 @@ func (s *Service) processAutomaticApproval(ctx context.Context, message channels
 			delete(s.pending, key)
 		}
 		s.mu.Unlock()
-		err = s.interactions.EnableAutoApprove(sessionID)
+		err = s.interactionControls.EnableAutoApprove(sessionID)
 	} else {
-		s.interactions.SetAutoApprove(sessionID, false)
+		err = s.interactionControls.SetAutoApprove(sessionID, false)
 	}
 	if err != nil {
 		_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: err.Error()})

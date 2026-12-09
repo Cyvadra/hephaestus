@@ -288,6 +288,7 @@ func TestSwitchProjectCanApproveConciergeSwitch(t *testing.T) {
 	interactions := interaction.NewManager()
 	service := &Service{
 		db: db, projects: projects, interactions: interactions,
+		interactionControls: interaction.LocalControls(interactions),
 		registries: registry.NewStore(&registry.Registry{Concierges: map[string]registry.Concierge{
 			"default":      {Name: "default", Identity: "Default"},
 			"rose-initial": {Name: "rose-initial", Identity: "Rose"},
@@ -493,6 +494,7 @@ func TestReverseReplayedPreservesChronologicalOrder(t *testing.T) {
 func TestInteractAutomaticApprovalCommands(t *testing.T) {
 	service := testService()
 	service.interactions = interaction.NewManager()
+	service.SetInteractionControls(interaction.LocalControls(service.interactions))
 
 	if _, err := service.Execute(7, "/interact "+interactionAutoApprove); err != nil {
 		t.Fatalf("enable automatic approval: %v", err)
@@ -517,6 +519,7 @@ func TestInteractAutomaticApprovalCommands(t *testing.T) {
 func TestSetAutoApproveSeedsSessionPolicy(t *testing.T) {
 	service := testService()
 	service.interactions = interaction.NewManager()
+	service.SetInteractionControls(interaction.LocalControls(service.interactions))
 
 	service.SetAutoApprove(7, true)
 	if !service.AutoApprove(7) {
