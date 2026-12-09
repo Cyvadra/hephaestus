@@ -332,3 +332,51 @@ func btwRowCounts(t *testing.T, db *gorm.DB) btwCounts {
 		toolAudits:   count(&store.ToolAudit{}),
 	}
 }
+
+func TestSideQuestionTracksActiveWork(t *testing.T) {
+	fx := newSideQuestionFixture(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := fx.pipeline.SideQuestion(context.Background(), fx.sess.ID, "aside", nil, false, func(string) {
+			select {
+			case <-entered:
+			default:
+				close(entered)
+			}
+			<-release
+		})
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("side question did not stream")
+	}
+	if got := fx.pipeline.ActiveSideQuestions(); got != 1 {
+		t.Errorf("active = %d, want 1", got)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := fx.pipeline.ActiveSideQuestions(); got != 0 {
+		t.Fatalf("active after completion = %d", got)
+	}
+	if _, err := fx.pipeline.SideQuestion(context.Background(), fx.sess.ID, "", nil, false, nil); err == nil {
+		t.Fatal("expected invalid question")
+	}
+	if got := fx.pipeline.ActiveSideQuestions(); got != 0 {
+		t.Fatalf("active after validation failure = %d", got)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := fx.pipeline.SideQuestion(ctx, fx.sess.ID, "canceled", nil, false, nil); err == nil {
+		t.Fatal("expected cancellation")
+	}
+	if got := fx.pipeline.ActiveSideQuestions(); got != 0 {
+		t.Fatalf("active after cancellation = %d", got)
+	}
+}

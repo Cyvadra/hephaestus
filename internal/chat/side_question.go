@@ -19,6 +19,9 @@ const sideQuestionInstruction = "[By-the-way question — answer using only the 
 	"and do not assume the question or answer will be saved. Be concise. " +
 	"If the conversation above does not contain enough information, say so plainly.]"
 
+// ActiveSideQuestions counts ephemeral work that must finish before draining.
+func (p *Pipeline) ActiveSideQuestions() int { return int(p.sideQuestions.Load()) }
+
 func sideQuestionPrompt(question string) string {
 	return sideQuestionInstruction + "\n\n" + question
 }
@@ -40,6 +43,8 @@ func (p *Pipeline) SideQuestion(
 	selectRoot bool,
 	onDelta func(string),
 ) (string, error) {
+	p.sideQuestions.Add(1)
+	defer p.sideQuestions.Add(-1)
 	question = strings.TrimSpace(question)
 	if question == "" {
 		return "", fmt.Errorf("chat: question is required")

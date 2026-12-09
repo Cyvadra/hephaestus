@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Cyvadra/ds4"
@@ -114,6 +115,7 @@ type Pipeline struct {
 	postSendStop  context.CancelFunc
 	postSendQueue chan postSendTask
 	postSendWG    sync.WaitGroup
+	sideQuestions atomic.Int64
 }
 
 type postSendTask struct {
