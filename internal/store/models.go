@@ -271,6 +271,10 @@ type Session struct {
 	FlagArchived bool  `gorm:"default:false"`
 	FlagPinned   uint8 `gorm:"default:0"`
 
+	// AutoApprove persists the session's "allow all" permission policy so
+	// it survives restarts and is shared by every instance.
+	AutoApprove bool `gorm:"not null;default:false"`
+
 	// LastMessageTime is the activity time of the current active message
 	// branch. It is independent from UpdatedAt so metadata writes do not
 	// affect conversation ordering.

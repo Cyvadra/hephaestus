@@ -200,55 +200,15 @@ func (s *Service) ReleaseSteering(runID uint, value agent.Steering) {
 // to collect with TakeSubagentSteering: the subagent run owns that turn, and a
 // successor would run untracked and unstoppable.
 func (s *Service) StartSteeringFallback(sourceRunID, sessionID, projectID uint, request map[string]any, execute func(string) Execute) (*store.ChatRun, bool, error) {
-	// Most runs finish with no steering left; skip the query for them.
-	if _, ok := s.steering.Get(sourceRunID); !ok {
-		return nil, false, nil
+	_, ok, err := s.PrepareSteeringFallback(sourceRunID)
+	if err != nil || !ok {
+		return nil, false, err
 	}
-	// Load the source before locking: the query must not block other runs.
-	source, err := s.Get(sourceRunID)
+	run, err := s.AcceptSteeringFallback(sourceRunID, sessionID, projectID, request, execute)
 	if err != nil {
 		return nil, false, err
 	}
-	if source.SubagentRunID != nil {
-		return nil, false, nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	pending, ok := s.steering.Get(sourceRunID)
-	if !ok {
-		return nil, false, nil
-	}
-	run, err := s.startAcceptedLocked(sessionID, projectID, nil, store.ChatRunMessage, request, nil, execute(pending.Text))
-	if err != nil {
-		return nil, false, err
-	}
-	s.steering.Finish(sourceRunID)
 	return run, true, nil
-}
-
-// TakeSteeringFallback removes and returns the instruction a finished
-// top-level run left unclaimed, for a caller that starts the follow-up turn
-// elsewhere, e.g. a draining process handing it to the leader. Subagent
-// runs are skipped, as in StartSteeringFallback.
-func (s *Service) TakeSteeringFallback(sourceRunID uint) (string, bool, error) {
-	if _, ok := s.steering.Get(sourceRunID); !ok {
-		return "", false, nil
-	}
-	source, err := s.Get(sourceRunID)
-	if err != nil {
-		return "", false, err
-	}
-	if source.SubagentRunID != nil {
-		return "", false, nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	pending, ok := s.steering.Get(sourceRunID)
-	if !ok {
-		return "", false, nil
-	}
-	s.steering.Finish(sourceRunID)
-	return pending.Text, true, nil
 }
 
 // TakeSubagentSteering removes and returns steering a finished subagent child
@@ -285,6 +245,10 @@ func (s *Service) StartAccepted(sessionID, projectID uint, kind store.ChatRunKin
 }
 
 func (s *Service) startAcceptedLocked(sessionID, projectID uint, subagentRunID *uint, kind store.ChatRunKind, request map[string]any, accept func(*gorm.DB, *store.ChatRun) error, execute Execute) (*store.ChatRun, error) {
+	return s.startReceiptLocked(sessionID, projectID, subagentRunID, kind, request, accept, execute, 0)
+}
+
+func (s *Service) startReceiptLocked(sessionID, projectID uint, subagentRunID *uint, kind store.ChatRunKind, request map[string]any, accept func(*gorm.DB, *store.ChatRun) error, execute Execute, sourceRunID uint) (*store.ChatRun, error) {
 	if s.shuttingDown {
 		return nil, ErrShuttingDown
 	}
@@ -298,6 +262,7 @@ func (s *Service) startAcceptedLocked(sessionID, projectID uint, subagentRunID *
 		Request:       datatypes.NewJSONType(request),
 		Snapshot:      datatypes.NewJSONType(store.ChatRunSnapshot{}),
 	}
+	duplicate := false
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
 		session, err := store.LockSession(tx, sessionID)
 		if err != nil {
@@ -306,8 +271,31 @@ func (s *Service) startAcceptedLocked(sessionID, projectID uint, subagentRunID *
 		if session.ProjectID != projectID {
 			return gorm.ErrRecordNotFound
 		}
+		if sourceRunID != 0 {
+			var receipt store.SteeringReceipt
+			if err := tx.First(&receipt, "source_run_id = ? AND session_id = ?", sourceRunID, sessionID).Error; err != nil {
+				return err
+			}
+			if receipt.AcceptedRunID != nil {
+				duplicate = true
+				return tx.First(run, *receipt.AcceptedRunID).Error
+			}
+			var older int64
+			if err := tx.Model(&store.SteeringReceipt{}).Where("session_id = ? AND source_run_id < ? AND accepted_run_id IS NULL", sessionID, sourceRunID).Count(&older).Error; err != nil {
+				return err
+			}
+			if older != 0 {
+				return ErrRunActive
+			}
+
+		}
 		if err := tx.Create(run).Error; err != nil {
 			return err
+		}
+		if sourceRunID != 0 {
+			if err := tx.Model(&store.SteeringReceipt{}).Where("source_run_id = ?", sourceRunID).Update("accepted_run_id", run.ID).Error; err != nil {
+				return err
+			}
 		}
 		if accept != nil {
 			if err := accept(tx, run); err != nil {
@@ -323,6 +311,9 @@ func (s *Service) startAcceptedLocked(sessionID, projectID uint, subagentRunID *
 		return nil, fmt.Errorf("chatrun: create: %w", err)
 	}
 
+	if duplicate {
+		return run, nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	s.ctrl.Register(run.ID, cancel)
 	// Do not touch progressMu here: callers hold s.mu, and the lock order is

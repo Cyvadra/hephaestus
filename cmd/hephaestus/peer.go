@@ -13,8 +13,10 @@ import (
 
 	"github.com/Cyvadra/hephaestus/internal/chatrun"
 	"github.com/Cyvadra/hephaestus/internal/instance"
+	"github.com/Cyvadra/hephaestus/internal/interaction"
 	"github.com/Cyvadra/hephaestus/internal/server"
 	"github.com/Cyvadra/hephaestus/internal/steering"
+	"github.com/Cyvadra/hephaestus/internal/store"
 )
 
 const peerCallTimeout = 10 * time.Second
@@ -103,12 +105,12 @@ func (p *peerRouter) CancelSteering(sessionID uint) (bool, error) {
 // HandSteeringFallbackToLeader asks the leader to start the follow-up turn
 // for steering this draining process's finished run left unclaimed. It
 // returns false when no other process leads, so the caller starts it here.
-func (p *peerRouter) HandSteeringFallbackToLeader(sessionID uint, text string) (bool, error) {
+func (p *peerRouter) HandSteeringFallbackToLeader(sourceRunID, sessionID uint) (bool, error) {
 	leader, ok, err := p.peers.LeaderPeer()
 	if err != nil || !ok {
 		return false, err
 	}
-	if err := p.call(leader, http.MethodPost, sessionPath(sessionID, "steering-fallback"), server.PeerSteeringRequest{Text: text}, nil); err != nil {
+	if err := p.call(leader, http.MethodPost, sessionPath(sessionID, "steering-fallback-receipt"), server.PeerSteeringReceiptRequest{SourceRunID: sourceRunID}, nil); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -175,6 +177,12 @@ func (p *peerRouter) call(peer instance.Peer, method, path string, body, out any
 		switch failure.Code {
 		case server.PeerErrNotFound:
 			return &peerCallError{sentinel: chatrun.ErrRunNotFound, message: failure.Error}
+		case server.PeerErrInteractionNoPending:
+			return &peerCallError{sentinel: interaction.ErrNoPending, message: failure.Error}
+		case server.PeerErrInteractionInvalidResponse:
+			return &peerCallError{sentinel: interaction.ErrInvalidResponse, message: failure.Error}
+		case server.PeerErrInteractionRequestMismatch:
+			return &peerCallError{sentinel: interaction.ErrRequestMismatch, message: failure.Error}
 		case server.PeerErrFinished:
 			return &peerCallError{sentinel: chatrun.ErrRunFinished, message: failure.Error}
 		default:
@@ -188,31 +196,34 @@ func (p *peerRouter) call(peer instance.Peer, method, path string, body, out any
 }
 
 // handSteeringToLeader moves steering a draining process's finished run
-// left unclaimed to the leader, falling back to starting the turn here.
-// When the leader call fails in a way that may have started the turn
-// anyway, the turn is not started here too: running the instruction twice
-// is worse than the user resending it.
-func handSteeringToLeader(peers *peerRouter, runs *chatrun.Service, chatRunID, sessionID uint, startHere func(uint, string) error) {
-	text, ok, err := runs.TakeSteeringFallback(chatRunID)
+// left unclaimed to the leader. Any delivery error retains the durable keyed
+// receipt for retry; local acceptance is used only when no remote leader exists.
+func handSteeringToLeader(peers *peerRouter, runs *chatrun.Service, chatRunID, sessionID uint, startHere func(uint, uint) error) {
+	receipt, ok, err := runs.PrepareSteeringFallback(chatRunID)
 	if err != nil {
-		log.Printf("steering: take fallback for run %d: %v", chatRunID, err)
+		log.Printf("steering: persist fallback run %d: %v", chatRunID, err)
 		return
 	}
 	if !ok {
 		return
 	}
-	handed, err := peers.HandSteeringFallbackToLeader(sessionID, text)
-	if errors.Is(err, errOutcomeUnknown) {
-		log.Printf("steering: hand fallback for run %d to leader: %v; not starting it here in case the leader did", chatRunID, err)
+	if err := deliverSteeringReceipt(peers, *receipt, startHere); err != nil {
+		log.Printf("steering: fallback run %d retained for retry: %v", chatRunID, err)
 		return
 	}
+	// Reading the committed acceptance acknowledges the originating claim.
+	if _, _, err := runs.PrepareSteeringFallback(chatRunID); err != nil {
+		log.Printf("steering: confirm fallback run %d: %v", chatRunID, err)
+	}
+}
+
+func deliverSteeringReceipt(peers *peerRouter, receipt store.SteeringReceipt, startHere func(uint, uint) error) error {
+	handed, err := peers.HandSteeringFallbackToLeader(receipt.SourceRunID, receipt.SessionID)
 	if err != nil {
-		log.Printf("steering: hand fallback for run %d to leader: %v; starting it here", chatRunID, err)
+		return err
 	}
 	if handed {
-		return
+		return nil
 	}
-	if err := startHere(sessionID, text); err != nil {
-		log.Printf("steering: start fallback for run %d: %v; the instruction is dropped", chatRunID, err)
-	}
+	return startHere(receipt.SourceRunID, receipt.SessionID)
 }

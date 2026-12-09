@@ -2,14 +2,22 @@ package server
 
 import (
 	"bufio"
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Cyvadra/hephaestus/internal/auth"
+	"github.com/Cyvadra/hephaestus/internal/chatrun"
+	"github.com/Cyvadra/hephaestus/internal/command"
+	"github.com/Cyvadra/hephaestus/internal/interaction"
+	"github.com/Cyvadra/hephaestus/internal/registry"
+	"github.com/Cyvadra/hephaestus/internal/session"
 	"github.com/Cyvadra/hephaestus/internal/store"
 	"github.com/gin-gonic/gin"
 )
@@ -123,5 +131,65 @@ func TestForwardsRunRequestsToOwningPeer(t *testing.T) {
 	anonymous.Body.Close()
 	if anonymous.StatusCode != http.StatusUnauthorized || hits.Load() != hitsBefore {
 		t.Fatalf("anonymous request status = %d, peer hits %d -> %d", anonymous.StatusCode, hitsBefore, hits.Load())
+	}
+}
+
+func TestHistoryForwardsAuthorizationStateToRunOwner(t *testing.T) {
+	db, projects := newTestStore(t, &store.Project{}, &store.Session{}, &store.ChatMessage{}, &store.MessageAttachment{}, &store.ChatRun{}, &store.ChatRunEvent{})
+	proj := store.Project{Name: "history-forward"}
+	if err := db.Create(&proj).Error; err != nil {
+		t.Fatal(err)
+	}
+	sess := store.Session{ProjectID: proj.ID}
+	if err := db.Create(&sess).Error; err != nil {
+		t.Fatal(err)
+	}
+	run := store.ChatRun{SessionID: sess.ID, ProjectID: proj.ID, Status: store.ChatRunRunning, OwnerInstance: "peer"}
+	if err := db.Create(&run).Error; err != nil {
+		t.Fatal(err)
+	}
+	var hits atomic.Int32
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Header.Get(forwardedHeader) == "" {
+			t.Error("missing forwarded header")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"auto_approve":true}`))
+	}))
+	defer peer.Close()
+	authSvc := newAuthService(t)
+	sessions := session.New(db)
+	regs := registry.NewStore(&registry.Registry{Identities: map[string]registry.Identity{"default": {Name: "default"}}})
+	commands := command.NewService(regs, nil, nil, sessions, nil, db, projects, interaction.NewManager())
+	srv := New(authSvc, regs, sessions, nil, commands, projects, nil, nil, nil, nil, chatrun.New(db), nil)
+	srv.SetRunOwners(fakeOwners{owner: "peer", addr: strings.TrimPrefix(peer.URL, "http://")})
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+strconv.Itoa(int(sess.ID))+"/history", nil)
+	request.AddCookie(loginCookie(t, authSvc))
+	ctx, cancel := context.WithCancel(request.Context())
+	defer cancel()
+	request = request.WithContext(ctx)
+	response := httptest.NewRecorder()
+	srv.engine.ServeHTTP(response, request)
+	var body struct {
+		AutoApprove bool `json:"auto_approve"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusOK || !body.AutoApprove || hits.Load() != 1 {
+		t.Fatalf("status=%d body=%s hits=%d", response.Code, response.Body.String(), hits.Load())
+	}
+	// With no active run, history is served locally and retains the local policy.
+	if err := db.Model(&run).Update("status", store.ChatRunSucceeded).Error; err != nil {
+		t.Fatal(err)
+	}
+	response = httptest.NewRecorder()
+	srv.engine.ServeHTTP(response, request)
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusOK || body.AutoApprove || hits.Load() != 1 {
+		t.Fatalf("idle status=%d body=%s hits=%d", response.Code, response.Body.String(), hits.Load())
 	}
 }

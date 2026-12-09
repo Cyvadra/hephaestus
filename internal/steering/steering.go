@@ -194,3 +194,14 @@ func (m *Manager) Finish(runID uint) (Pending, bool) {
 	}
 	return latest.Pending, true
 }
+
+// PendingRuns snapshots runs whose input still needs durable preparation.
+func (m *Manager) PendingRuns() []uint {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	runs := make([]uint, 0, len(m.pending))
+	for runID := range m.pending {
+		runs = append(runs, runID)
+	}
+	return runs
+}

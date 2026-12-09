@@ -34,7 +34,7 @@ func Open(databaseURL string) (*gorm.DB, error) {
 	}
 
 	if err := db.AutoMigrate(
-		&Project{}, &ChatMessage{}, &MessageAttachment{}, &Compression{}, &PluginState{}, &ChannelBinding{}, &ToolAudit{}, &ChatRun{}, &ChatRunEvent{}, &SubagentRun{}, &SubagentEvent{}, &ToolEvent{},
+		&Project{}, &ChatMessage{}, &MessageAttachment{}, &Compression{}, &PluginState{}, &ChannelBinding{}, &ToolAudit{}, &ChatRun{}, &SteeringReceipt{}, &ChatRunEvent{}, &SubagentRun{}, &SubagentEvent{}, &ToolEvent{},
 		&WorkflowRun{}, &WorkflowStepRun{}, &JobRun{}, &JobState{},
 		&APIInstance{}, &Lease{},
 		&registry.Identity{}, &registry.Impression{}, &registry.ToolGroup{},

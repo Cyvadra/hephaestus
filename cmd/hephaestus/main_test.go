@@ -56,3 +56,38 @@ func TestLoadEnvironmentReturnsParseErrors(t *testing.T) {
 		t.Fatal("expected dotenv parse error")
 	}
 }
+
+func TestLoadEnvironmentPreservesSupervisorSlot(t *testing.T) {
+	for _, slot := range []string{"blue", "green", ""} {
+		t.Run("slot="+slot, func(t *testing.T) {
+			envFile := filepath.Join(t.TempDir(), ".env")
+			if err := os.WriteFile(envFile, []byte("HEPHAESTUS_INSTANCE_SLOT=dotenv-slot\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HEPHAESTUS_INSTANCE_SLOT", slot)
+			if err := loadEnvironment(envFile); err != nil {
+				t.Fatal(err)
+			}
+			if got, present := os.LookupEnv("HEPHAESTUS_INSTANCE_SLOT"); !present || got != slot {
+				t.Fatalf("slot = %q, present=%v; want %q", got, present, slot)
+			}
+		})
+	}
+}
+
+func TestLoadEnvironmentUsesDotenvSlotWithoutSupervisor(t *testing.T) {
+	t.Setenv("HEPHAESTUS_INSTANCE_SLOT", "")
+	if err := os.Unsetenv("HEPHAESTUS_INSTANCE_SLOT"); err != nil {
+		t.Fatal(err)
+	}
+	envFile := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(envFile, []byte("HEPHAESTUS_INSTANCE_SLOT=dotenv-slot\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := loadEnvironment(envFile); err != nil {
+		t.Fatal(err)
+	}
+	if got := os.Getenv("HEPHAESTUS_INSTANCE_SLOT"); got != "dotenv-slot" {
+		t.Fatalf("slot = %q", got)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/Cyvadra/hephaestus/internal/chatrun"
+	"github.com/Cyvadra/hephaestus/internal/interaction"
 	"github.com/Cyvadra/hephaestus/internal/steering"
 	"github.com/gin-gonic/gin"
 )
@@ -28,8 +29,7 @@ type PeerError struct {
 	Code  string `json:"code"`
 }
 
-// PeerSteeringRequest is the body of the peer steering and steering
-// fallback calls.
+// PeerSteeringRequest is the body of the peer steering call.
 type PeerSteeringRequest struct {
 	Text string        `json:"text"`
 	Mode steering.Mode `json:"mode,omitempty"`
@@ -52,18 +52,14 @@ type PeerCancelSteeringResponse struct {
 // token every peer call is rejected.
 func (s *Server) SetPeerToken(token string) { s.peerToken = token }
 
-// SetSteeringFallbackStarter registers how this process starts the turn
-// for steering a draining peer's finished run left unclaimed.
-func (s *Server) SetSteeringFallbackStarter(start func(sessionID uint, text string) error) {
-	s.startSteeringFallback = start
-}
-
 func (s *Server) registerPeerRoutes() {
 	peer := s.engine.Group("/internal/peer", s.requirePeer)
+	peer.GET("/sessions/:id/interaction", s.peerPendingInteraction)
+	peer.POST("/sessions/:id/interaction", s.peerRespondInteraction)
 	peer.POST("/sessions/:id/chat-run/cancel", s.peerCancelSession)
 	peer.PUT("/sessions/:id/chat-run/steering", s.peerPutSteering)
 	peer.DELETE("/sessions/:id/chat-run/steering", s.peerCancelSteering)
-	peer.POST("/sessions/:id/steering-fallback", s.peerSteeringFallback)
+	peer.POST("/sessions/:id/steering-fallback-receipt", s.peerSteeringFallback)
 }
 
 func (s *Server) requirePeer(c *gin.Context) {
@@ -81,6 +77,12 @@ func peerFail(c *gin.Context, err error) {
 		c.JSON(http.StatusNotFound, PeerError{Error: err.Error(), Code: PeerErrNotFound})
 	case errors.Is(err, chatrun.ErrRunFinished):
 		c.JSON(http.StatusConflict, PeerError{Error: err.Error(), Code: PeerErrFinished})
+	case errors.Is(err, interaction.ErrNoPending):
+		c.JSON(http.StatusConflict, PeerError{Error: err.Error(), Code: PeerErrInteractionNoPending})
+	case errors.Is(err, interaction.ErrInvalidResponse):
+		c.JSON(http.StatusConflict, PeerError{Error: err.Error(), Code: PeerErrInteractionInvalidResponse})
+	case errors.Is(err, interaction.ErrRequestMismatch):
+		c.JSON(http.StatusConflict, PeerError{Error: err.Error(), Code: PeerErrInteractionRequestMismatch})
 	default:
 		c.JSON(http.StatusInternalServerError, PeerError{Error: err.Error(), Code: PeerErrOther})
 	}
@@ -130,26 +132,4 @@ func (s *Server) peerCancelSteering(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, PeerCancelSteeringResponse{Cancelled: cancelled})
-}
-
-func (s *Server) peerSteeringFallback(c *gin.Context) {
-	sessionID, err := parseSessionID(c)
-	if err != nil {
-		badRequest(c, err)
-		return
-	}
-	var req PeerSteeringRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		badRequest(c, err)
-		return
-	}
-	if s.startSteeringFallback == nil {
-		peerFail(c, errors.New("steering fallback is unavailable"))
-		return
-	}
-	if err := s.startSteeringFallback(sessionID, req.Text); err != nil {
-		peerFail(c, err)
-		return
-	}
-	c.Status(http.StatusAccepted)
 }

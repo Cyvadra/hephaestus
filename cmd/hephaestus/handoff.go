@@ -24,6 +24,8 @@ const (
 	// channelStopWait bounds how long losing leadership waits for channel
 	// workers before handing the lease over anyway.
 	channelStopWait   = 10 * time.Second
+	channelRetryMin   = 5 * time.Second
+	channelRetryMax   = 5 * time.Minute
 	drainPollInterval = time.Second
 	drainLogInterval  = time.Minute
 )
@@ -44,7 +46,9 @@ type leaderServices struct {
 	// orphans cheaply reports whether any active run lost its owner, so the
 	// periodic sweep skips the full reconcile in the common case.
 	orphans func() (bool, error)
-	wg      sync.WaitGroup
+	// recoverSteering retries durable handoffs, including input left by exited peers.
+	recoverSteering func(context.Context) error
+	wg              sync.WaitGroup
 }
 
 func (l *leaderServices) start(ctx context.Context) {
@@ -78,14 +82,14 @@ func (l *leaderServices) term(ctx context.Context) {
 		}
 	}()
 	l.runReconcile()
+	l.recover(ctx)
 	l.deliver()
-	if service, err := l.newChannels(); err != nil {
-		log.Printf("channel: %v", err)
-	} else if err := service.Start(ctx); err != nil {
-		log.Printf("channel: %v", err)
-	} else {
-		defer stopChannels(service)
-	}
+	channelsDone := make(chan struct{})
+	go func() {
+		defer close(channelsDone)
+		l.runChannels(ctx)
+	}()
+	defer func() { <-channelsDone }()
 	schedulerDone := make(chan struct{})
 	go func() {
 		defer close(schedulerDone)
@@ -101,6 +105,7 @@ func (l *leaderServices) term(ctx context.Context) {
 			<-schedulerDone
 			return
 		case <-orphanTicker.C:
+			l.recover(ctx)
 			if orphaned, err := l.orphans(); err != nil {
 				log.Printf("leader: check orphaned runs: %v", err)
 			} else if orphaned {
@@ -113,6 +118,12 @@ func (l *leaderServices) term(ctx context.Context) {
 	}
 }
 
+func (l *leaderServices) recover(ctx context.Context) {
+	if err := l.recoverSteering(ctx); err != nil {
+		log.Printf("recover steering: %v", err)
+	}
+}
+
 func (l *leaderServices) runReconcile() {
 	if err := l.reconcile(); err != nil {
 		log.Printf("leader: reconcile orphaned runs: %v", err)
@@ -122,6 +133,30 @@ func (l *leaderServices) runReconcile() {
 func (l *leaderServices) deliver() {
 	if err := l.dispatcher.Sweep(); err != nil {
 		log.Printf("leader: sweep pending completions: %v", err)
+	}
+}
+
+// runChannels starts the external channels for this term, retrying with
+// backoff on failure (a gateway may be briefly unreachable), and stops them
+// when the term ends.
+func (l *leaderServices) runChannels(ctx context.Context) {
+	backoff := channelRetryMin
+	for {
+		service, err := l.newChannels()
+		if err == nil {
+			if err = service.Start(ctx); err == nil {
+				<-ctx.Done()
+				stopChannels(service)
+				return
+			}
+		}
+		log.Printf("channel: %v; retrying in %s", err, backoff)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, channelRetryMax)
 	}
 }
 

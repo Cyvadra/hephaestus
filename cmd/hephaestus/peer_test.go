@@ -156,12 +156,45 @@ func TestHandSteeringClassifiesLeaderFailures(t *testing.T) {
 	for _, tc := range cases {
 		router := newPeerRouter(fakePeers{peer: instance.Peer{ID: "leader", Addr: tc.addr}, leader: true}, nil)
 		router.client.Timeout = 200 * time.Millisecond
-		handed, err := router.HandSteeringFallbackToLeader(1, "look left")
+		handed, err := router.HandSteeringFallbackToLeader(17, 1)
 		if handed || err == nil {
 			t.Fatalf("%s: handed=%v err=%v, want a failure", tc.name, handed, err)
 		}
 		if got := errors.Is(err, errOutcomeUnknown); got != tc.unknown {
 			t.Fatalf("%s: outcome unknown = %v (%v), want %v", tc.name, got, err, tc.unknown)
 		}
+	}
+}
+
+func TestSteeringReceiptDeliveryNeverFallsBackAfterPeerError(t *testing.T) {
+	for _, status := range []int{http.StatusConflict, http.StatusInternalServerError} {
+		remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !strings.HasSuffix(r.URL.Path, "/steering-fallback-receipt") {
+				t.Errorf("path=%s", r.URL.Path)
+			}
+			w.WriteHeader(status)
+		}))
+		router := newPeerRouter(fakePeers{peer: instance.Peer{ID: "leader", Addr: strings.TrimPrefix(remote.URL, "http://")}, leader: true}, nil)
+		local := false
+		err := deliverSteeringReceipt(router, store.SteeringReceipt{SourceRunID: 7, SessionID: 9}, func(uint, uint) error { local = true; return nil })
+		remote.Close()
+		if err == nil || local {
+			t.Fatalf("status=%d err=%v local=%v", status, err, local)
+		}
+	}
+}
+
+func TestSteeringReceiptDeliveryUsesSameKeyLocally(t *testing.T) {
+	router := newPeerRouter(fakePeers{}, nil)
+	called := false
+	err := deliverSteeringReceipt(router, store.SteeringReceipt{SourceRunID: 7, SessionID: 9, Text: "retained"}, func(source, session uint) error {
+		called = true
+		if source != 7 || session != 9 {
+			t.Fatalf("delivery identity=%d %d", source, session)
+		}
+		return nil
+	})
+	if err != nil || !called {
+		t.Fatalf("called=%v err=%v", called, err)
 	}
 }

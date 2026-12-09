@@ -18,6 +18,7 @@ import (
 	"github.com/Cyvadra/hephaestus/internal/chat"
 	"github.com/Cyvadra/hephaestus/internal/chatrun"
 	"github.com/Cyvadra/hephaestus/internal/command"
+	"github.com/Cyvadra/hephaestus/internal/interaction"
 	"github.com/Cyvadra/hephaestus/internal/project"
 	"github.com/Cyvadra/hephaestus/internal/registry"
 	"github.com/Cyvadra/hephaestus/internal/session"
@@ -57,10 +58,11 @@ type Server struct {
 	// locally.
 	owners runOwners
 	// peerToken authenticates calls to /internal/peer; empty rejects them.
-	peerToken string
-	// startSteeringFallback starts a turn for steering a draining peer
-	// handed over; nil rejects such handovers.
-	startSteeringFallback func(sessionID uint, text string) error
+	peerToken        string
+	peerInteractions *interaction.Manager
+	// startSteeringFallback accepts a durable steering receipt a draining
+	// peer handed over; nil rejects such handovers.
+	startSteeringFallback func(sourceRunID, sessionID uint) error
 
 	// publicMu guards the public server and listener, which StopPublic
 	// closes while the control listener keeps serving.
@@ -122,7 +124,7 @@ func New(authService *auth.Service, registries *registry.Store, sessions *sessio
 	api.POST("/sessions", s.createSession)
 	api.PATCH("/sessions/:id", s.updateSession)
 	api.DELETE("/sessions/:id", s.deleteSession)
-	api.GET("/sessions/:id/history", s.getHistory)
+	api.GET("/sessions/:id/history", bySession, s.getHistory)
 	api.POST("/sessions/:id/btw", bySession, s.sideQuestion)
 	api.GET("/sessions/:id/chat-run", s.getActiveChatRun)
 	api.GET("/sessions/:id/chat-run/steering", bySession, s.getSteering)

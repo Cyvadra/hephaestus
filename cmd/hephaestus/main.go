@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"gorm.io/gorm"
 	"log"
 	"net"
 	"os"
@@ -68,6 +69,9 @@ func loadEnvironment(filename string) error {
 	if err != nil {
 		return err
 	}
+	// Slot identity belongs to the supervisor, not application configuration.
+	// Preserve even an explicitly empty supervisor value across dotenv loading.
+	slot, supervisorSlot := os.LookupEnv("HEPHAESTUS_INSTANCE_SLOT")
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
 		if strings.HasPrefix(key, "HEPHAESTUS_") {
@@ -80,6 +84,9 @@ func loadEnvironment(filename string) error {
 		if err := os.Setenv(key, value); err != nil {
 			return err
 		}
+	}
+	if supervisorSlot {
+		return os.Setenv("HEPHAESTUS_INSTANCE_SLOT", slot)
 	}
 	return nil
 }
@@ -168,6 +175,7 @@ func main() {
 	toolReg.Register(tools.NewSubagentStopTool(subagentSvc))
 	fileAccess := tools.FileAccessConfig{AllowOutsideProject: cfg.ProjectAccessOverride}
 	interactions := interaction.NewManager()
+	interactions.SetStore(autoApproveStore{db})
 	toolReg.Register(tools.NewAskQuestionsTool(interactions))
 	webFetch, err := tools.NewWebFetchTool(tools.WebFetchConfig{
 		Provider:        cfg.WebFetchProvider,
@@ -309,14 +317,14 @@ func main() {
 		}
 	}
 	peers := newPeerRouter(inst, chatRunSvc)
-	// startSteeringTurn starts the follow-up turn for steering text a run
-	// left unclaimed.
-	startSteeringTurn := func(sessionID uint, text string) error {
+	// startSteeringTurn starts the follow-up turn for the durable steering
+	// receipt a run left unclaimed.
+	startSteeringTurn := func(sourceRunID, sessionID uint) error {
 		sessionRow, err := sessions.Get(sessionID)
 		if err != nil {
 			return fmt.Errorf("load session %d: %w", sessionID, err)
 		}
-		_, err = chatRunSvc.Start(sessionID, sessionRow.ProjectID, store.ChatRunMessage, map[string]any{"steering_fallback": true}, steeringFallback(sessionID)(text))
+		_, err = chatRunSvc.AcceptSteeringFallback(sourceRunID, sessionID, sessionRow.ProjectID, map[string]any{"steering_fallback": true}, steeringFallback(sessionID))
 		return err
 	}
 	chatRunSvc.SetOnRunEnded(func(chatRunID, sessionID uint, status store.ChatRunStatus) {
@@ -338,6 +346,8 @@ func main() {
 	commands := command.NewService(registryStore, toolReg, pluginReg, sessions, notifier, db, projects, interactions)
 	// Commands also arrive from external channels, which only the leader
 	// runs, so they reach runs a draining peer owns through peers.
+	interactionControls := peers.InteractionControls(interactions)
+	commands.SetInteractionControls(interactionControls)
 	commands.SetRunCanceler(peers.CancelSession)
 	commands.SetSteeringController(peers.PutSteering, peers.CancelSteering)
 	commands.SetCompactor(func(ctx context.Context, sessionID uint) (string, error) {
@@ -369,6 +379,7 @@ func main() {
 			configured = append(configured, qqChannel)
 		}
 		service := channelruntime.New(db, registryStore, sessions, pipeline, chatRunSvc, commands, projects, interactions, configured...)
+		service.SetInteractionControls(interactionControls)
 		service.SetImageTextWait(cfg.ChannelImageTextWait)
 		return service, nil
 	}
@@ -408,6 +419,7 @@ func main() {
 	srv.SetVersion(version)
 	srv.SetRunOwners(inst)
 	srv.SetPeerToken(inst.ControlToken())
+	srv.SetPeerInteractions(interactions)
 	srv.SetSteeringFallbackStarter(startSteeringTurn)
 	scheduler := job.NewScheduler(jobSvc, registryStore, db, notifier)
 	// Process-wide singletons run only in the leader. During a deploy the
@@ -415,6 +427,11 @@ func main() {
 	// one takes over.
 	leaderCtx, stopLeader := context.WithCancel(ctx)
 	defer stopLeader()
+	recoverSteering := func(recoveryCtx context.Context) error {
+		return chatRunSvc.RecoverSteeringFallbacks(recoveryCtx, func(receipt store.SteeringReceipt) error {
+			return deliverSteeringReceipt(peers, receipt, startSteeringTurn)
+		})
+	}
 	leader := &leaderServices{
 		inst: inst, scheduler: scheduler, newChannels: channelsForTerm, dispatcher: dispatcher,
 		reconcile: func() error {
@@ -423,7 +440,8 @@ func main() {
 				chatRunSvc.Reconcile(), subagentSvc.Reconcile(chatRunSvc),
 			)
 		},
-		orphans: func() (bool, error) { return store.HasOrphanedRuns(db) },
+		orphans:         func() (bool, error) { return store.HasOrphanedRuns(db) },
+		recoverSteering: recoverSteering,
 	}
 	leader.start(leaderCtx)
 	drained := make(chan struct{})
@@ -441,8 +459,28 @@ func main() {
 		stopLeader()
 		leader.wait()
 		inst.ReleaseLeadership()
+		// Delivery can wait on a peer. Keep it off the drain deadline loop.
+		go func() {
+			retryCtx, cancel := context.WithTimeout(ctx, cfg.DrainTimeout)
+			defer cancel()
+			ticker := time.NewTicker(orphanCheckInterval)
+			defer ticker.Stop()
+			for {
+				leader.recover(retryCtx)
+				select {
+				case <-retryCtx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
 	}, func() int {
-		return chatRunSvc.Active() + subagentSvc.Active() + workflowSvc.Active() + jobSvc.Active()
+		pending, err := chatRunSvc.PendingSteeringFallbacks()
+		if err != nil {
+			log.Printf("drain: count pending steering: %v", err)
+			pending = 1 // Do not mistake an unavailable database for an empty queue.
+		}
+		return chatRunSvc.Active() + subagentSvc.Active() + workflowSvc.Active() + jobSvc.Active() + pipeline.ActiveSideQuestions() + int(pending)
 	}, func() {
 		close(drained)
 		stop()
@@ -477,8 +515,14 @@ func main() {
 		}
 		stopListenerHandoff.Store(&stopHandoff)
 	}
-	if err := srv.Serve(ctx, publicListener, controlListener); err != nil {
-		log.Printf("server: %v", err)
+	serveErr := srv.Serve(ctx, publicListener, controlListener)
+	if serveErr != nil {
+		log.Printf("server: %v", serveErr)
+	}
+	// Remove this process's handoff socket, unless a successor owns the path,
+	// so a later deploy never dials a dead socket.
+	if stopHandoff := stopListenerHandoff.Load(); stopHandoff != nil {
+		(*stopHandoff)()
 	}
 	// The server returned after ctx was canceled: all worker cancellation has
 	// completed, so stop the remaining transport and scheduler infrastructure.
@@ -494,6 +538,11 @@ func main() {
 	}
 	if err := store.Close(db); err != nil {
 		log.Printf("store shutdown: %v", err)
+	}
+	if serveErr != nil {
+		// Exit non-zero so PM2 (stop_exit_codes: [0]) restarts the slot;
+		// only an intentional stop or drain exits 0.
+		os.Exit(1)
 	}
 }
 
@@ -522,4 +571,16 @@ func streamIdleTimeout(seconds int) time.Duration {
 		return -1
 	}
 	return time.Duration(seconds) * time.Second
+}
+
+// autoApproveStore keeps the per-session auto-approve policy in the
+// database, so it survives deploys and is shared by every instance.
+type autoApproveStore struct{ db *gorm.DB }
+
+func (s autoApproveStore) AutoApprove(sessionID uint) (bool, error) {
+	return store.SessionAutoApprove(s.db, sessionID)
+}
+
+func (s autoApproveStore) SetAutoApprove(sessionID uint, enabled bool) error {
+	return store.SetSessionAutoApprove(s.db, sessionID, enabled)
 }
