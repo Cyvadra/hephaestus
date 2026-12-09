@@ -369,3 +369,33 @@ func TestLoadDrainTimeout(t *testing.T) {
 		t.Fatal("Load accepted a non-positive drain timeout")
 	}
 }
+
+func TestLoadHandoffSocket(t *testing.T) {
+	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
+	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
+	for _, tc := range []struct {
+		name, value, want string
+		set               bool
+	}{
+		{name: "unset", want: "run/api-handoff.sock"},
+		{name: "disabled", set: true},
+		{name: "custom", value: "/tmp/custom.sock", want: "/tmp/custom.sock", set: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HEPHAESTUS_HANDOFF_SOCKET", tc.value)
+			if !tc.set {
+				if err := os.Unsetenv("HEPHAESTUS_HANDOFF_SOCKET"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.HandoffSocket != tc.want {
+				t.Fatalf("HandoffSocket = %q, want %q", cfg.HandoffSocket, tc.want)
+			}
+		})
+	}
+}

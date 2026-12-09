@@ -11,7 +11,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 
-for command in go npm pm2 nc curl node; do
+for command in go npm pm2 nc curl node flock; do
 	if ! command -v "$command" >/dev/null 2>&1; then
 		echo "deploy: required command not found: $command" >&2
 		exit 1
@@ -37,6 +37,14 @@ done
 
 api_port=9016
 state_file=bin/active-slot
+
+# Deploys and drain watchers share one lock: checking slot ownership and
+# deleting a PM2 app must be atomic with respect to starting its successor.
+mkdir -p bin
+exec 9>bin/deploy.lock
+flock -x 9
+# Never let pm2 (or a daemon it forks) inherit the lock fd.
+pm2() { command pm2 "$@" 9>&-; }
 
 # pm2_status prints the PM2 status of an app, or "absent".
 pm2_status() {
@@ -103,10 +111,12 @@ pm2 startOrRestart ecosystem.config.cjs --only "$new_app" --update-env
 # Both slots share the port, so identify the new process by PID: each
 # connection lands on either listener, and the new one only listens once
 # fully initialized.
-new_pid=$(pm2 pid "$new_app")
+new_pid=""
 ready=""
 for attempt in $(seq 1 60); do
-	if curl -fsS --max-time 2 "http://127.0.0.1:$api_port/healthz" 2>/dev/null | grep -q "\"pid\":\"$new_pid\""; then
+	new_pid=$(pm2 pid "$new_app")
+	if [[ "$new_pid" =~ ^[1-9][0-9]*$ ]] && curl -fsS --max-time 2 "http://127.0.0.1:$api_port/healthz" 2>/dev/null | grep -q "\"pid\":\"$new_pid\"" &&
+		[[ "$(pm2 pid "$new_app")" == "$new_pid" ]]; then
 		ready=1
 		break
 	fi
@@ -144,14 +154,20 @@ if [[ -n "$old_app" && "$(pm2_status "$old_app")" == "online" ]]; then
 	nohup bash -c '
 		app=$1 pid=$2 slot=$3 root=$4
 		while [[ "$(pm2 pid "$app" 2>/dev/null)" == "$pid" ]]; do sleep 2; done
+		exec 9>"$root/bin/deploy.lock"
+		flock -x 9
+		# Guard every deletion branch, including a stopped/absent process.
+		if [[ "$(cat "$root/bin/active-slot" 2>/dev/null)" == "$slot" || -e "$root/bin/deploying-$slot" ]]; then
+			exit 0
+		fi
 		current=$(pm2 pid "$app" 2>/dev/null)
 		if [[ -z "$current" || "$current" == 0 ]]; then
 			pm2 delete "$app" && pm2 save
-		elif [[ "$(cat "$root/bin/active-slot" 2>/dev/null)" != "$slot" && ! -e "$root/bin/deploying-$slot" ]]; then
+		else
 			echo "deploy-drain-watch: $app exited while draining and PM2 revived the old build (pid $current); deleting it"
 			pm2 delete "$app" && pm2 save
 		fi
-	' deploy-drain-watch "$old_app" "$old_pid" "$old_slot" "$root" >>"$root/bin/deploy-drain-watch.log" 2>&1 &
+	' deploy-drain-watch "$old_app" "$old_pid" "$old_slot" "$root" 9>&- >>"$root/bin/deploy-drain-watch.log" 2>&1 &
 fi
 
 pm2 startOrRestart ecosystem.config.cjs --only hephaestus-web --update-env

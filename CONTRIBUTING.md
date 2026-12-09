@@ -22,6 +22,9 @@ cd frontend && npm install && npm run dev
 HEPHAESTUS_LISTEN_ADDR=127.0.0.1:9017 go run ./cmd/hephaestus   # 无效
 ```
 
+唯一例外是 supervisor 提供的 `HEPHAESTUS_INSTANCE_SLOT`：它标识 PM2 blue/green 进程槽位，
+启动时会保留，并优先于 `.env` 中的同名值（包括显式空值）。其余应用配置仍仅从 `.env` 载入。
+
 需要用不同配置再跑一个实例时（例如本地联调或复现问题），请换一个工作目录，
 在其中放一份独立的 `.env`，并把 `HEPHAESTUS_CONFIG_DIR` 写成绝对路径：
 

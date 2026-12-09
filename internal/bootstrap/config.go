@@ -159,6 +159,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap: claude code settings: %w", err)
 	}
+	handoffSocket, configured := os.LookupEnv("HEPHAESTUS_HANDOFF_SOCKET")
+	if !configured {
+		handoffSocket = "run/api-handoff.sock"
+	}
 	env := &envValues{}
 	cfg := &Config{
 		AuthUsername:                    strings.TrimSpace(os.Getenv("HEPHAESTUS_AUTH_USERNAME")),
@@ -180,7 +184,7 @@ func Load() (*Config, error) {
 		WeComWebhookURL:                 os.Getenv("HEPHAESTUS_WECOM_WEBHOOK_URL"),
 		ListenAddr:                      getenvDefault("HEPHAESTUS_LISTEN_ADDR", "127.0.0.1:9016"),
 		DrainTimeout:                    time.Duration(env.int("HEPHAESTUS_DRAIN_TIMEOUT_SECONDS", 1800)) * time.Second,
-		HandoffSocket:                   getenvDefault("HEPHAESTUS_HANDOFF_SOCKET", "run/api-handoff.sock"),
+		HandoffSocket:                   handoffSocket,
 		InstanceSlot:                    os.Getenv("HEPHAESTUS_INSTANCE_SLOT"),
 		CookieSecure:                    env.bool("HEPHAESTUS_COOKIE_SECURE"),
 		ProjectsRoot:                    projectsRoot,

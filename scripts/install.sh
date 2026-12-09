@@ -162,6 +162,8 @@ install_system_packages() {
 			xcode-select --install || true
 			die "finish installing the Xcode Command Line Tools, then re-run this script"
 		fi
+		# deploy.sh serializes deploys with flock, which macOS lacks.
+		command -v flock >/dev/null 2>&1 || brew install flock
 		return
 	fi
 	need_sudo

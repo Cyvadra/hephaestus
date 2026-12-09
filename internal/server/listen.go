@@ -110,8 +110,10 @@ func receiveListener(path string) (net.Listener, error) {
 
 // ServeHandoff hands listener's socket to each successor that connects to
 // the Unix socket at path, until the returned stop function is called. Only
-// processes of the same user are served. stop leaves path in place: by
-// then a successor has bound its own handoff socket there.
+// processes of the same user are served. stop removes path only while it
+// is still this process's socket: once a successor has bound its own there,
+// it is left alone. If that successor dies, its stale file is replaced by
+// nothing, and the next deploy falls back to binding a fresh socket.
 func ServeHandoff(listener net.Listener, path string) (stop func(), err error) {
 	rawListener, ok := listener.(syscall.Conn)
 	if !ok {
@@ -138,6 +140,11 @@ func ServeHandoff(listener net.Listener, path string) (stop func(), err error) {
 		_ = handoff.Close()
 		return nil, fmt.Errorf("server: handoff socket permissions: %w", err)
 	}
+	own, err := os.Stat(path)
+	if err != nil {
+		_ = handoff.Close()
+		return nil, fmt.Errorf("server: handoff socket: %w", err)
+	}
 	go func() {
 		for {
 			conn, err := handoff.AcceptUnix()
@@ -150,7 +157,12 @@ func ServeHandoff(listener net.Listener, path string) (stop func(), err error) {
 			_ = conn.Close()
 		}
 	}()
-	return func() { _ = handoff.Close() }, nil
+	return func() {
+		_ = handoff.Close()
+		if current, err := os.Stat(path); err == nil && os.SameFile(own, current) {
+			_ = os.Remove(path)
+		}
+	}, nil
 }
 
 func sendListener(conn *net.UnixConn, listener syscall.RawConn) error {
