@@ -527,3 +527,48 @@ func TestIntegration_PluginState(t *testing.T) {
 		t.Fatalf("expected count=2 after update, got %+v found=%v err=%v", loaded, found, err)
 	}
 }
+
+// TestOpenSurvivesConcurrentAddColumn reproduces a blue/green deploy: a pooled
+// connection has already run SELECT * on a table when another instance adds a
+// column. With pgx's default statement cache the next query fails with
+// SQLSTATE 0A000 ("cached plan must not change result type").
+func TestOpenSurvivesConcurrentAddColumn(t *testing.T) {
+	db := openTestDB(t)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("db.DB: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1) // force reuse of the same connection
+
+	const table = "plan_cache_probe"
+	db.Exec("DROP TABLE IF EXISTS " + table)
+	t.Cleanup(func() { db.Exec("DROP TABLE IF EXISTS " + table) })
+	if err := db.Exec("CREATE TABLE " + table + " (id int)").Error; err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if err := db.Exec("INSERT INTO " + table + " VALUES (1)").Error; err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	query := func() error {
+		var rows []map[string]any
+		return db.Raw("SELECT * FROM "+table+" WHERE id = ?", 1).Scan(&rows).Error
+	}
+	if err := query(); err != nil {
+		t.Fatalf("first select: %v", err)
+	}
+
+	other, err := store.Open(os.Getenv("HEPHAESTUS_TEST_POSTGRES_DSN"))
+	if err != nil {
+		t.Fatalf("open second instance: %v", err)
+	}
+	if err := other.Exec("ALTER TABLE " + table + " ADD COLUMN extra bool NOT NULL DEFAULT false").Error; err != nil {
+		t.Fatalf("alter table: %v", err)
+	}
+	if otherDB, err := other.DB(); err == nil {
+		otherDB.Close()
+	}
+
+	if err := query(); err != nil {
+		t.Fatalf("select after concurrent ADD COLUMN: %v", err)
+	}
+}

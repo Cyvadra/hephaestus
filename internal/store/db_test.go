@@ -62,3 +62,17 @@ func TestOpenSQLiteCreatesParentDirectory(t *testing.T) {
 		t.Fatalf("close SQLite database: %v", err)
 	}
 }
+
+func TestWithDescribeQueryMode(t *testing.T) {
+	cases := map[string]string{
+		"host=localhost dbname=h":                       "host=localhost dbname=h default_query_exec_mode=cache_describe",
+		"postgres://u@h/db":                             "postgres://u@h/db?default_query_exec_mode=cache_describe",
+		"postgresql://u@h/db?sslmode=disable":           "postgresql://u@h/db?sslmode=disable&default_query_exec_mode=cache_describe",
+		"host=h default_query_exec_mode=cache_describe": "host=h default_query_exec_mode=cache_describe",
+	}
+	for in, want := range cases {
+		if got := withDescribeQueryMode(in); got != want {
+			t.Errorf("withDescribeQueryMode(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

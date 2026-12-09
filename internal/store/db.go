@@ -180,7 +180,27 @@ func openDialector(databaseURL string) (gorm.Dialector, error) {
 	if databaseURL == "" {
 		return nil, fmt.Errorf("store: database URL is required")
 	}
-	return postgres.Open(databaseURL), nil
+	return postgres.Open(withDescribeQueryMode(databaseURL)), nil
+}
+
+// withDescribeQueryMode makes pgx send each query unprepared unless the DSN already
+// chooses a mode. pgx otherwise caches prepared statements per connection, and
+// during a blue/green deploy the new slot's AutoMigrate can add a column while
+// the draining slot still holds plans for GORM's SELECT * queries: Postgres
+// then rejects them with "cached plan must not change result type" (0A000).
+func withDescribeQueryMode(dsn string) string {
+	const param = "default_query_exec_mode"
+	if strings.Contains(dsn, param+"=") {
+		return dsn
+	}
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		sep := "?"
+		if strings.Contains(dsn, "?") {
+			sep = "&"
+		}
+		return dsn + sep + param + "=cache_describe"
+	}
+	return strings.TrimSpace(dsn) + " " + param + "=cache_describe"
 }
 
 func ensureDefaultProject(db *gorm.DB) (*Project, error) {
