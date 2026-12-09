@@ -2,6 +2,7 @@ package instance
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -270,5 +271,184 @@ func TestLeadershipCanBeReacquiredAfterTakeover(t *testing.T) {
 	case <-first.LeadershipLost():
 		t.Fatal("new term started already ended")
 	default:
+	}
+}
+
+// Database callbacks inject failures without timing or a real outage.
+func TestRenewalErrorEndsTerm(t *testing.T) {
+	for _, operation := range []string{"create", "update"} {
+		t.Run(operation, func(t *testing.T) {
+			inst := register(t, testDSN(t), "127.0.0.1:1")
+			if err := inst.AcquireLeadership(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			lost := inst.LeadershipLost()
+			fail := func(tx *gorm.DB) {
+				if tx.Statement.Table == "leases" {
+					_ = tx.AddError(errors.New("injected renewal failure"))
+				}
+			}
+			if operation == "create" {
+				if err := inst.db.Callback().Create().Before("gorm:create").Register("test:fail", fail); err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = inst.db.Callback().Create().Remove("test:fail") }()
+			} else {
+				if err := inst.db.Callback().Update().Before("gorm:update").Register("test:fail", fail); err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = inst.db.Callback().Update().Remove("test:fail") }()
+			}
+			inst.beat()
+			if inst.IsLeader() {
+				t.Fatal("renewal error retained leadership")
+			}
+			select {
+			case <-lost:
+			default:
+				t.Fatal("renewal error left term open")
+			}
+		})
+	}
+}
+
+func TestLeaseOperationsHoldTermLock(t *testing.T) {
+	inst := register(t, testDSN(t), "127.0.0.1:1")
+	writes := 0
+	check := func(tx *gorm.DB) {
+		if tx.Statement.Table != "leases" {
+			return
+		}
+		writes++
+		if inst.leaderMu.TryLock() {
+			inst.leaderMu.Unlock()
+			t.Error("lease write not serialized with leadership transitions")
+		}
+	}
+	if err := inst.db.Callback().Create().Before("gorm:create").Register("test:lock", check); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = inst.db.Callback().Create().Remove("test:lock") }()
+	if err := inst.db.Callback().Update().Before("gorm:update").Register("test:lock", check); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = inst.db.Callback().Update().Remove("test:lock") }()
+	if err := inst.AcquireLeadership(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	term := inst.LeadershipLost()
+	// Repeated acquisition must not replace the channel for an active term.
+	if err := inst.AcquireLeadership(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if inst.LeadershipLost() != term {
+		t.Fatal("repeated acquire replaced active term")
+	}
+	inst.beat()
+	inst.ReleaseLeadership()
+	select {
+	case <-term:
+	default:
+		t.Fatal("release left term open")
+	}
+	if writes != 5 {
+		t.Fatalf("lease writes = %d, want 5 (acquire, renew, release)", writes)
+	}
+	var lease store.Lease
+	if err := inst.db.Where("name = ?", leaderLease).Take(&lease).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !lease.ExpiresAt.Before(time.Now()) {
+		t.Fatal("release did not expire lease")
+	}
+	// A heartbeat that runs after release must not resurrect the lease.
+	inst.beat()
+	if writes != 5 {
+		t.Fatal("heartbeat renewed a released lease")
+	}
+}
+
+func TestAcquireCanceledDuringDatabaseCallDoesNotPublishTerm(t *testing.T) {
+	inst := register(t, testDSN(t), "127.0.0.1:1")
+	term := inst.LeadershipLost()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Cancel after the acquisition UPDATE has executed successfully, while
+	// tryLease is still inside the DB call. No sleeps or scheduler race.
+	if err := inst.db.Callback().Update().After("gorm:update").Register("test:cancel-acquire", func(tx *gorm.DB) {
+		if tx.Statement.Table == "leases" && tx.RowsAffected == 1 {
+			cancel()
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = inst.db.Callback().Update().Remove("test:cancel-acquire") }()
+	if err := inst.AcquireLeadership(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("AcquireLeadership = %v, want context.Canceled", err)
+	}
+	if inst.IsLeader() {
+		t.Fatal("canceled acquisition published leadership")
+	}
+	if inst.LeadershipLost() != term {
+		t.Fatal("canceled acquisition published a new term")
+	}
+	var lease store.Lease
+	if err := inst.db.Where("name = ?", leaderLease).Take(&lease).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !lease.ExpiresAt.Before(time.Now()) {
+		t.Fatal("canceled acquisition retained live lease")
+	}
+}
+
+func TestLeaseDatabaseOperationsHaveBoundedContexts(t *testing.T) {
+	inst := register(t, testDSN(t), "127.0.0.1:1")
+	checks := 0
+	check := func(tx *gorm.DB) {
+		if tx.Statement.Table != "leases" && tx.Statement.Table != "api_instances" {
+			return
+		}
+		checks++
+		deadline, ok := tx.Statement.Context.Deadline()
+		if !ok || time.Until(deadline) > heartbeatInterval {
+			t.Error("database operation missing bounded heartbeat budget")
+		}
+	}
+	if err := inst.db.Callback().Create().Before("gorm:create").Register("test:deadline", check); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = inst.db.Callback().Create().Remove("test:deadline") }()
+	if err := inst.db.Callback().Update().Before("gorm:update").Register("test:deadline", check); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = inst.db.Callback().Update().Remove("test:deadline") }()
+	if err := inst.AcquireLeadership(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	inst.beat()
+	inst.ReleaseLeadership()
+	if checks != 6 {
+		t.Fatalf("bounded operations = %d, want 6", checks)
+	}
+}
+
+func TestLeaseAcquisitionPropagatesCallerDeadline(t *testing.T) {
+	inst := register(t, testDSN(t), "127.0.0.1:1")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	want, _ := ctx.Deadline()
+	if err := inst.db.Callback().Create().Before("gorm:create").Register("test:caller-deadline", func(tx *gorm.DB) {
+		if tx.Statement.Table == "leases" {
+			got, ok := tx.Statement.Context.Deadline()
+			if !ok || !got.Equal(want) {
+				t.Errorf("lease deadline = %v, want caller deadline %v", got, want)
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = inst.db.Callback().Create().Remove("test:caller-deadline") }()
+	if err := inst.AcquireLeadership(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

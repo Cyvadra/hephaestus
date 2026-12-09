@@ -38,8 +38,8 @@ type Instance struct {
 	now   func() time.Time
 
 	leader atomic.Bool
-	// leaderMu guards lost, which is closed when the current leadership
-	// term ends.
+	// leaderMu serializes lease acquisition, renewal and release, including
+	// their database writes and local leadership-term transitions.
 	leaderMu sync.Mutex
 	lost     chan struct{}
 	stop     chan struct{}
@@ -126,36 +126,47 @@ func (i *Instance) heartbeat() {
 
 // beat records liveness and renews the leader lease when held.
 func (i *Instance) beat() {
-	if err := i.db.Model(&store.APIInstance{}).Where("id = ?", i.id).Update("heartbeat_at", i.now()).Error; err != nil {
+	// Share one budget for liveness and renewal, keeping a stalled heartbeat
+	// from delaying fail-closed renewal past the lease TTL.
+	ctx, cancel := context.WithTimeout(context.Background(), heartbeatInterval)
+	defer cancel()
+	if err := i.db.WithContext(ctx).Model(&store.APIInstance{}).Where("id = ?", i.id).Update("heartbeat_at", i.now()).Error; err != nil {
 		log.Printf("instance: heartbeat: %v", err)
 	}
+	i.leaderMu.Lock()
+	defer i.leaderMu.Unlock()
 	if !i.leader.Load() {
 		return
 	}
-	if ok, err := i.tryLease(); err != nil {
+	if ok, err := i.tryLease(ctx); err != nil {
 		log.Printf("instance: renew leader lease: %v", err)
+		// An unconfirmed renewal cannot authorize continued singleton work.
+		i.endTermLocked()
 	} else if !ok {
 		// Another process took an expired lease, e.g. after this one
 		// stalled. Ending the term stops this process's singletons (see
 		// LeadershipLost) so they never run twice.
 		log.Printf("instance: lost leader lease to another process")
-		i.endTerm()
+		i.endTermLocked()
 	}
 }
 
 // tryLease takes the leader lease if it is free or expired, or renews it if
 // this process already holds it.
-func (i *Instance) tryLease() (bool, error) {
+func (i *Instance) tryLease(parent context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(parent, heartbeatInterval)
+	defer cancel()
+	db := i.db.WithContext(ctx)
 	now := i.now()
 	expires := now.Add(leaseTTL)
-	if err := i.db.Clauses(clause.OnConflict{DoNothing: true}).
+	if err := db.Clauses(clause.OnConflict{DoNothing: true}).
 		Create(&store.Lease{Name: leaderLease, Holder: i.id, ExpiresAt: expires}).Error; err != nil {
 		return false, err
 	}
 	// A holder with no instance row deregistered or was replaced in its
 	// slot after a crash, so its lease is free before it expires.
-	registered := i.db.Session(&gorm.Session{NewDB: true}).Model(&store.APIInstance{}).Select("id")
-	result := i.db.Model(&store.Lease{}).
+	registered := db.Session(&gorm.Session{NewDB: true}).Model(&store.APIInstance{}).Select("id")
+	result := db.Model(&store.Lease{}).
 		Where("name = ? AND (holder = ? OR expires_at < ? OR holder NOT IN (?))", leaderLease, i.id, now, registered).
 		Updates(map[string]any{"holder": i.id, "expires_at": expires})
 	if result.Error != nil {
@@ -169,16 +180,34 @@ func (i *Instance) tryLease() (bool, error) {
 // channels, completion sweeps, and reconciliation of orphaned runs.
 func (i *Instance) AcquireLeadership(ctx context.Context) error {
 	for {
-		ok, err := i.tryLease()
+		i.leaderMu.Lock()
+		if err := ctx.Err(); err != nil {
+			i.leaderMu.Unlock()
+			return err
+		}
+		if i.leader.Load() {
+			i.leaderMu.Unlock()
+			return nil
+		}
+		ok, err := i.tryLease(ctx)
+		// Cancellation may arrive while the database call is blocked. Never
+		// publish a new term after shutdown has canceled its acquisition.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if ok {
+				i.expireLeaseLocked()
+			}
+			i.leaderMu.Unlock()
+			return ctxErr
+		}
 		if err != nil {
 			log.Printf("instance: acquire leader lease: %v", err)
 		} else if ok {
-			i.leaderMu.Lock()
 			i.lost = make(chan struct{})
 			i.leader.Store(true)
 			i.leaderMu.Unlock()
 			return nil
 		}
+		i.leaderMu.Unlock()
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -196,10 +225,8 @@ func (i *Instance) LeadershipLost() <-chan struct{} {
 	return i.lost
 }
 
-// endTerm ends the current leadership term, reporting whether one was active.
-func (i *Instance) endTerm() bool {
-	i.leaderMu.Lock()
-	defer i.leaderMu.Unlock()
+// endTermLocked ends the term while leaderMu is held.
+func (i *Instance) endTermLocked() bool {
 	if !i.leader.Swap(false) {
 		return false
 	}
@@ -210,10 +237,20 @@ func (i *Instance) endTerm() bool {
 // ReleaseLeadership hands the lease to the next process immediately rather
 // than after it expires.
 func (i *Instance) ReleaseLeadership() {
-	if !i.endTerm() {
+	i.leaderMu.Lock()
+	defer i.leaderMu.Unlock()
+	if !i.endTermLocked() {
 		return
 	}
-	if err := i.db.Model(&store.Lease{}).Where("name = ? AND holder = ?", leaderLease, i.id).
+	i.expireLeaseLocked()
+}
+
+// expireLeaseLocked also relinquishes a lease acquired by a canceled caller,
+// before a local leadership term was published. leaderMu must be held.
+func (i *Instance) expireLeaseLocked() {
+	ctx, cancel := context.WithTimeout(context.Background(), heartbeatInterval)
+	defer cancel()
+	if err := i.db.WithContext(ctx).Model(&store.Lease{}).Where("name = ? AND holder = ?", leaderLease, i.id).
 		Update("expires_at", time.Unix(0, 0)).Error; err != nil {
 		log.Printf("instance: release leader lease: %v", err)
 	}
