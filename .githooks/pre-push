@@ -44,6 +44,19 @@ fi
 echo "pre-push: make check (vet + lint + go test -race)"
 make check
 
+if ! command -v swag >/dev/null 2>&1; then
+	echo "pre-push: swag not found; install swag v1.16.6:" >&2
+	echo "  go install github.com/swaggo/swag/cmd/swag@v1.16.6" >&2
+	exit 1
+fi
+echo "pre-push: swagger is up to date"
+make swagger
+if ! git diff --quiet -- docs/swagger; then
+	echo "pre-push: docs/swagger is stale; commit the regenerated files:" >&2
+	git diff --stat -- docs/swagger >&2
+	exit 1
+fi
+
 if [ "$frontend_changed" = 1 ]; then
 	echo "pre-push: frontend lint + typecheck"
 	(cd frontend && npm run lint && npx tsc -b)

@@ -65,7 +65,8 @@ CI 会重新生成 Swagger 并比对 `docs/swagger`，未同步会导致失败�
 ### Git hooks
 
 仓库自带 `.githooks/pre-push`：push 前自动运行 `make check`（vet + golangci-lint +
-`go test -race`），并在改动 `frontend/` 时追加前端 lint 与类型检查。每个克隆安装一次：
+`go test -race`），重新生成并比对 Swagger，并在改动 `frontend/` 时追加前端 lint 与
+类型检查。每个克隆安装一次：
 
 ```sh
 make hooks
