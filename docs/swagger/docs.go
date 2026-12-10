@@ -1935,6 +1935,10 @@ const docTemplate = `{
                 "localDate": {
                     "type": "string"
                 },
+                "ownerInstance": {
+                    "description": "OwnerInstance is the APIInstance executing this run.",
+                    "type": "string"
+                },
                 "startedAt": {
                     "type": "string"
                 },
@@ -2032,6 +2036,10 @@ const docTemplate = `{
                 "activeLeafMessageID": {
                     "description": "ActiveLeafMessageID points at the tip of the currently active\nbranch in ChatMessage; nil for a session with no messages yet.",
                     "type": "integer"
+                },
+                "autoApprove": {
+                    "description": "AutoApprove persists the session's \"allow all\" permission policy so\nit survives restarts and is shared by every instance.",
+                    "type": "boolean"
                 },
                 "compressionID": {
                     "description": "CompressionID references the most recently applicable Compression\nrow for this session, if any.",
@@ -2200,6 +2208,10 @@ const docTemplate = `{
                         "type": "integer"
                     }
                 },
+                "ownerInstance": {
+                    "description": "OwnerInstance is the APIInstance executing this run.",
+                    "type": "string"
+                },
                 "projectName": {
                     "type": "string"
                 },
@@ -2265,6 +2277,10 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "output": {
+                    "type": "string"
+                },
+                "ownerInstance": {
+                    "description": "OwnerInstance is the APIInstance executing this run.",
                     "type": "string"
                 },
                 "startedAt": {
