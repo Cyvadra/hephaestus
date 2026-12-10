@@ -521,7 +521,9 @@ func TestSetAutoApproveSeedsSessionPolicy(t *testing.T) {
 	service.interactions = interaction.NewManager()
 	service.SetInteractionControls(interaction.LocalControls(service.interactions))
 
-	service.SetAutoApprove(7, true)
+	if err := service.SetAutoApprove(7, true); err != nil {
+		t.Fatalf("set automatic approval: %v", err)
+	}
 	if !service.AutoApprove(7) {
 		t.Fatal("a seeded session should start with automatic approval enabled")
 	}
@@ -529,14 +531,18 @@ func TestSetAutoApproveSeedsSessionPolicy(t *testing.T) {
 		t.Fatal("automatic approval should remain scoped to its session")
 	}
 
-	service.SetAutoApprove(7, false)
+	if err := service.SetAutoApprove(7, false); err != nil {
+		t.Fatalf("unset automatic approval: %v", err)
+	}
 	if service.AutoApprove(7) {
 		t.Fatal("automatic approval should be disabled again")
 	}
 
 	// Seeding must stay safe for callers without an interaction manager, such
 	// as tests that build the service without one.
-	(&Service{}).SetAutoApprove(9, true)
+	if err := (&Service{}).SetAutoApprove(9, true); err != nil {
+		t.Fatalf("seed without interaction manager: %v", err)
+	}
 }
 
 func TestCancelRegistrationCannotBeRemovedByOlderTurn(t *testing.T) {

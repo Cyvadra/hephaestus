@@ -50,7 +50,9 @@ func TestRequestPermissionReturnsDenied(t *testing.T) {
 
 func TestAutoApproveCanBeEnabledAndDisabledPerSession(t *testing.T) {
 	manager := NewManager()
-	manager.SetAutoApprove(7, true)
+	if err := manager.SetAutoApprove(7, true); err != nil {
+		t.Fatalf("set automatic approval: %v", err)
+	}
 
 	if err := manager.RequestPermission(context.Background(), 7, "Allow command?", "rm -rf build"); err != nil {
 		t.Fatalf("auto-approved request: %v", err)
@@ -62,7 +64,9 @@ func TestAutoApproveCanBeEnabledAndDisabledPerSession(t *testing.T) {
 		t.Fatal("automatic approval must not affect another session")
 	}
 
-	manager.SetAutoApprove(7, false)
+	if err := manager.SetAutoApprove(7, false); err != nil {
+		t.Fatalf("unset automatic approval: %v", err)
+	}
 	if manager.AutoApprove(7) {
 		t.Fatal("session should have automatic approval disabled")
 	}
@@ -98,7 +102,9 @@ func TestEnableAutoApproveApprovesPendingRequest(t *testing.T) {
 func TestSubagentInheritsParentAutomaticApproval(t *testing.T) {
 	manager := NewManager()
 	manager.RegisterSubagent(8, 7)
-	manager.SetAutoApprove(7, true)
+	if err := manager.SetAutoApprove(7, true); err != nil {
+		t.Fatalf("set automatic approval: %v", err)
+	}
 
 	if err := manager.RequestPermission(context.Background(), 8, "Allow command?", "test"); err != nil {
 		t.Fatalf("inherited auto-approval: %v", err)

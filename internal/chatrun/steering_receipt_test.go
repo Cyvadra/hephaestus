@@ -252,8 +252,12 @@ func TestSteeringReceiptAcceptedAfterProjectSwitch(t *testing.T) {
 	// A caller naming the wrong project is still rejected by the session lock.
 	other := store.ChatRun{SessionID: 1, ProjectID: 2, Status: store.ChatRunSucceeded, Kind: store.ChatRunMessage}
 	svc.db.Create(&other)
-	svc.steering.Put(other.ID, 1, "x", steering.ModeNormal)
-	svc.PrepareSteeringFallback(other.ID)
+	if _, err := svc.steering.Put(other.ID, 1, "x", steering.ModeNormal); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.PrepareSteeringFallback(other.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := svc.AcceptSteeringFallback(other.ID, 1, 1, nil, execute); err == nil {
 		t.Fatal("accepted with wrong project")
 	}
