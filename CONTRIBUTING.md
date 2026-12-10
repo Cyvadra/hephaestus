@@ -66,7 +66,7 @@ CI 会重新生成 Swagger 并比对 `docs/swagger`，未同步会导致失败�
 
 `make test` 在没有 Postgres 的情况下运行，但并非全部测试都会执行：`internal/chatrun`、`internal/subagent`、`internal/workflow`、`internal/resume`、`internal/project`、`internal/store` 与 `internal/registry` 中依赖 Postgres 的测试只在设置了 `HEPHAESTUS_TEST_POSTGRES_DSN` 时运行，否则跳过（`internal/job` 与 `internal/instance` 会改用临时 SQLite）。
 
-设置该变量后，`make test-integration` 只运行名为 `TestIntegration*` 的测试。要在 Postgres 上跑完所有受该变量控制的测试，请直接运行 `go test -p 1 ./...`。CI 的 Postgres 任务使用 `make test-integration`，因此其余受控测试目前不在 CI 中运行。
+设置该变量后，`make test-integration` 以 `-p 1` 在 Postgres 上运行全部测试，包括上述受控测试；CI 的 Postgres 任务同样使用该命令。
 
 该变量必须指向一个**专用**数据库：测试会建表并直接写入，不应与 `HEPHAESTUS_DATABASE_URL` 相同。测试需要能从空库跑通，因此用到会话的用例必须自己创建 `projects` 与 `sessions` 记录（见 `internal/chatrun/service_test.go` 的 `seedSession`），不要依赖库中已有的数据。
 
