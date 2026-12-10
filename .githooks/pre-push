@@ -1,0 +1,54 @@
+#!/bin/sh
+# Pre-push gate: run the same checks CI runs before code leaves the machine.
+# Install once per clone with `make hooks`; bypass in an emergency with
+# `git push --no-verify`.
+set -eu
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+
+zero=0000000000000000000000000000000000000000
+frontend_changed=0
+
+# pre-push receives one line per ref: local ref, local sha, remote ref,
+# remote sha. Compare every pushed ref with the remote ref it replaces.
+while read -r local_ref local_sha remote_ref remote_sha; do
+	# A deletion has nothing to check.
+	if [ "$local_sha" = "$zero" ]; then
+		continue
+	fi
+
+	if [ "$remote_sha" = "$zero" ]; then
+		# New remote ref: diff against the merge base with origin's default
+		# branch; when no base exists, treat everything as changed.
+		if base=$(git merge-base "$local_sha" origin/HEAD 2>/dev/null); then
+			:
+		else
+			base=$(git hash-object -t tree /dev/null)
+		fi
+	else
+		base=$remote_sha
+	fi
+
+	if ! git diff --quiet "$base" "$local_sha" -- frontend 2>/dev/null; then
+		frontend_changed=1
+	fi
+done
+
+if ! command -v golangci-lint >/dev/null 2>&1; then
+	echo "pre-push: golangci-lint not found; install it first:" >&2
+	echo "  go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8" >&2
+	exit 1
+fi
+
+echo "pre-push: make check (vet + lint + go test -race)"
+make check
+
+if [ "$frontend_changed" = 1 ]; then
+	echo "pre-push: frontend lint + typecheck"
+	(cd frontend && npm run lint && npx tsc -b)
+else
+	echo "pre-push: no frontend changes, skipping frontend checks"
+fi
+
+echo "pre-push: checks passed"

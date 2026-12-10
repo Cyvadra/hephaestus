@@ -1,4 +1,4 @@
-.PHONY: build build-server build-frontend deploy-build deploy run test test-integration vet lint check swagger
+.PHONY: build build-server build-frontend deploy-build deploy run test test-integration vet lint check hooks swagger
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 SERVER_OUT ?= hephaestus
@@ -34,6 +34,12 @@ lint:
 # The full pre-commit gate.
 check: vet lint
 	go test -race ./...
+
+# Installs the versioned hooks in .githooks/ by pointing git at them.
+# Run once per clone.
+hooks:
+	git config core.hooksPath .githooks
+	@echo "Git hooks installed (core.hooksPath=.githooks)."
 
 test:
 	go test ./...

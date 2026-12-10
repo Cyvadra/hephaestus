@@ -62,6 +62,17 @@ go install github.com/swaggo/swag/cmd/swag@v1.16.6
 
 CI 会重新生成 Swagger 并比对 `docs/swagger`，未同步会导致失败。
 
+### Git hooks
+
+仓库自带 `.githooks/pre-push`：push 前自动运行 `make check`（vet + golangci-lint +
+`go test -race`），并在改动 `frontend/` 时追加前端 lint 与类型检查。每个克隆安装一次：
+
+```sh
+make hooks
+```
+
+紧急情况下可用 `git push --no-verify` 跳过。
+
 ## 测试
 
 `make test` 在没有 Postgres 的情况下运行，但并非全部测试都会执行：`internal/chatrun`、`internal/subagent`、`internal/workflow`、`internal/resume`、`internal/project`、`internal/store` 与 `internal/registry` 中依赖 Postgres 的测试只在设置了 `HEPHAESTUS_TEST_POSTGRES_DSN` 时运行，否则跳过（`internal/job` 与 `internal/instance` 会改用临时 SQLite）。
