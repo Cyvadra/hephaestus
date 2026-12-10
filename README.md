@@ -94,10 +94,10 @@ A Project groups sessions, uploaded files, and a working directory. Within contr
 ### Prerequisites
 
 - macOS or Linux
-- Go 1.26.10 or newer
+- Go 1.26.11 or newer (the version in `go.mod`)
 - Node.js 22 or newer, with npm
-- At least one model provider: the DeepSeek API, or an OpenAI-compatible local model server
-- For the managed install: [PM2](https://pm2.keymetrics.io/) and `nc`
+- At least one model provider: the DeepSeek API, an OpenAI-compatible local model server, or an Anthropic Messages API server
+- For the managed install: [PM2](https://pm2.keymetrics.io/), `nc`, `curl`, and `flock`
 
 The guided installer below installs all of these automatically (it needs `sudo` on Linux).
 
@@ -211,7 +211,7 @@ These local commands are not written to the chat history and are never sent to t
 | `/edit [n] <text>` | Edit the `n`-th most recent user message and resend it, keeping the original as a branch; `n` defaults to 1. |
 | `/last [count]`, `/replay [count]` | Resend the latest assistant reply or the last few turns, handy for reviewing in external Channels. |
 | `/interact approve\|deny` | Explicitly approve or deny a sensitive operation. |
-| `/interact auto-approve` | Temporarily enable auto-approval for the current Session in this process; `cancel-auto-approve` turns it off. |
+| `/interact auto-approve` | Enable auto-approval for the current Session (saved with the Session, so it survives restarts); `cancel-auto-approve` turns it off. |
 
 Items shown by `/list <kind>` can be referenced by ordinal (e.g. `1` or `#1`); `/switch session <ordinal|#session-id>` switches to another persistent Session.
 
@@ -243,13 +243,13 @@ This is what separates Hephaestus from "stuffing the chat log back into the mode
 
 ### Tools, web, and attachments
 
-Built-in tool groups cover chat history search (`chat_history`), Project management (`project`), file delivery and local image inspection (`send_file` and `view_image` in `basic`), asking the user questions (`ask_questions`), web search and fetch (`web`), shell (`shell`), and subagent delegation (`subagent`). New Project directories come with an `AGENTS.md` skeleton for recording that workspace's conventions. `web_search` aggregates several search providers, with optional Brave, Tavily, SerpAPI, and SearXNG; `web_fetch` goes through Firecrawl by default and can fall back to a local headless browser.
+Built-in tool groups cover chat history search (`chat_history`), Project management (`project`), file delivery and local image inspection (`send_file` and `view_image` in `basic`), asking the user questions (`ask_questions`), web search and fetch (`web`), shell (`shell`), subagent delegation (`subagent`), and delegating coding tasks to the Claude Code CLI (`claude_code`, see [Claude Code](#claude-code)). New Project directories come with an `AGENTS.md` skeleton for recording that workspace's conventions. `web_search` always queries DeepSeek search when `HEPHAESTUS_DEEPSEEK_API_KEY` is set, otherwise DuckDuckGo and Sogou; it adds one of Brave or Tavily when configured, and SerpAPI or SearXNG on about 40% of searches; `web_fetch` goes through Firecrawl by default and can fall back to a local headless browser.
 
 `view_image` takes only a local `path` and supports JPEG, PNG, GIF (first frame composited at its offset on a transparent logical-size canvas), and static WebP. Animated WebP is explicitly rejected; convert it to PNG, JPEG, or GIF first. It always fits images within 1280×768 for landscape/square or 768×1280 for portrait without upscaling, preserves transparency, and never modifies or delivers the source. Processed images remain in model history until normal compression removes their tool messages; model/provider vision support is required. It is unavailable with a remote shell backend.
 
 A user message can carry up to five attachments. Allowed small text files go straight into the prompt; JPEG, PNG, GIF, and WebP can be sent to the current model as vision input; other files are still saved to the Project with a controlled reference.
 
-Shell is off by default. When enabled, high-risk operations require confirmation; `/interact auto-approve` lasts only for the current server process and is cleared on restart.
+Shell is off by default. When enabled, high-risk operations require confirmation. `/interact auto-approve` is stored on the Session in the database: it applies to every API process and stays on across restarts until `/interact cancel-auto-approve`.
 
 ## Built-in plugins
 
@@ -266,7 +266,7 @@ Plugins run during the lifecycle of model calls and the tool loop. Plugins liste
 
 ## Configuration reference
 
-The backend reads process environment variables plus an optional `.env` file in the working directory. "Required" below means required when the corresponding feature is enabled.
+The backend reads its configuration from the environment. When a `.env` file exists in the working directory, every inherited `HEPHAESTUS_*` variable is cleared first and only the file's values are used (the supervisor's `HEPHAESTUS_INSTANCE_SLOT` is the one exception), so a shell `export` does not override `.env`. "Required" below means required when the corresponding feature is enabled.
 
 | Variable | Default | Description |
 | --- | --- | --- |
@@ -274,7 +274,7 @@ The backend reads process environment variables plus an optional `.env` file in 
 | `HEPHAESTUS_AUTH_PASSWORD` | required | Single-user login password; stored in plaintext in `.env` by design, so restrict file permissions. |
 | `HEPHAESTUS_JWT_SECRET` | required | JWT signing secret of at least 32 bytes; do not reuse the login password. |
 | `HEPHAESTUS_DATABASE_URL` | required | Sessions, history, configuration, and run data; `sqlite://./data/hephaestus.db` works locally. |
-| `HEPHAESTUS_DEEPSEEK_API_KEY` | required without a local model | Enables DeepSeek and LLM-based web content condensing. |
+| `HEPHAESTUS_DEEPSEEK_API_KEY` | required unless a local or Anthropic model is set | Enables DeepSeek, DeepSeek web search, and LLM-based web content condensing. |
 | `HEPHAESTUS_LOCAL_MODEL_URL` | none | OpenAI-compatible local model server URL. |
 | `HEPHAESTUS_LOCAL_MODEL_API_KEY` | none | Optional API key for the local model server. |
 | `HEPHAESTUS_ANTHROPIC_URL` | none | Anthropic Messages API server URL without `/v1`, e.g. `https://api.anthropic.com`. |
@@ -330,7 +330,7 @@ The per-file limit cannot exceed the per-message total.
 
 ### Runaway output guard
 
-Models occasionally fall into a degenerate loop, repeating the same text without ever returning a `finish_reason`. `max_tokens` doesn't stop this in time: the stream keeps writing until the 30-minute run timeout. The guard inspects the stream byte by byte, aborts the request once output is judged degenerate, and trims the repeated segment from the message so it is neither persisted nor fed back as context next turn. The truncated message is saved as `incomplete`, keeping the clean prefix from before the degeneration began.
+Models occasionally fall into a degenerate loop, repeating the same text without ever returning a `finish_reason`. `max_tokens` doesn't stop this in time: the stream keeps writing until the 8-hour run timeout. The guard inspects the stream byte by byte, aborts the request once output is judged degenerate, and trims the repeated segment from the message so it is neither persisted nor fed back as context next turn. The truncated message is saved as `incomplete`, keeping the clean prefix from before the degeneration began.
 
 Three checks run in increasing order of cost on the content, the reasoning, and each tool call's arguments: single-byte runs, sliding-window compression ratio (which catches repeated phrases, not just repeated characters), and an absolute byte cap. The window-ratio default has generous headroom: the worst 4 KB window of real text in this repository compresses to 28–64%, while degenerate output is far lower (0.61% for a repeated character, 1.53% for a repeated phrase, 3.56% for a repeated sentence). The 3.9% default sits above all three and about 7× below real text, so character, phrase, and sentence loops are all caught.
 
@@ -342,9 +342,28 @@ Three checks run in increasing order of cost on the content, the reasoning, and 
 | `HEPHAESTUS_LLM_REPETITION_MIN_BYTES` | `4096` | Channels shorter than this are not checked, so short replies are never affected. |
 | `HEPHAESTUS_LLM_REPETITION_RATIO_PERCENT` | `3.9` | A window compressing below this percentage of its size is judged degenerate; decimals allowed. |
 | `HEPHAESTUS_LLM_MAX_CHANNEL_BYTES` | `8388608` | Absolute cap per channel, for non-repetitive runaway output. |
+| `HEPHAESTUS_LLM_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | Abort a model stream that sends nothing for this long; `0` disables. |
 | `HEPHAESTUS_CHATRUN_MAX_EVENT_BYTES` | `16777216` | Cap on persisted streaming payload per run; exceeding it cancels the run. |
 
 The last one is a backstop: every streaming delta writes a `chat_run_events` row, so even an output source that bypasses the guards above cannot grow without bound. Normally the LLM guard fires first.
+
+### Claude Code
+
+The `claude_code` Tool Group (`claude_code_run`, `claude_code_continue`, `claude_code_fork`, `claude_code_sessions`, `claude_code_session_get`, `claude_code_stop`, `claude_code_models`) delegates coding tasks to the Claude Code CLI. Every call names an absolute directory, checked against the same boundaries as file tools.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `HEPHAESTUS_CLAUDE_CODE_ENABLED` | `false` | Enable the tools (`.env.example` sets `true`). |
+| `HEPHAESTUS_CLAUDE_CODE_ALLOW_SKIP_PERMISSIONS` | `false` | High-risk: run `execute` turns with `bypassPermissions`. When `false`, `execute` uses `acceptEdits`. Workflow runs always skip permissions. |
+| `HEPHAESTUS_CLAUDE_CODE_CLI_PATH` | found on `PATH` | Claude Code CLI path. |
+| `HEPHAESTUS_CLAUDE_CODE_MODEL` | none | Default model; must be in `HEPHAESTUS_CLAUDE_CODE_MODELS` when that is set. |
+| `HEPHAESTUS_CLAUDE_CODE_MODELS` | none | Comma-separated models the LLM may choose; any other name is rejected. Empty allows any name. |
+| `HEPHAESTUS_CLAUDE_CODE_SETTINGS` | none | Settings JSON passed to the CLI as `--settings`; supports `~/`. |
+| `HEPHAESTUS_CLAUDE_CODE_IDLE_TIMEOUT_SECONDS` | `900` | Idle Claude Code sessions are evicted after this long. |
+| `HEPHAESTUS_CLAUDE_CODE_MAX_SESSIONS` | `8` | Maximum live Claude Code sessions. |
+| `HEPHAESTUS_CLAUDE_CODE_MAX_TURN_TIMEOUT_SECONDS` | `1800` | Per-turn timeout. |
+
+### Deprecated variables
 
 `HEPHAESTUS_UPLOAD_OCR_IMAGE_MAX_BYTES`, `HEPHAESTUS_BAIDU_OCR_API_KEY`, and `HEPHAESTUS_BAIDU_OCR_SECRET_KEY` are deprecated and ignored. `HEPHAESTUS_POSTGRES_DSN` is a deprecated alias of `HEPHAESTUS_DATABASE_URL`; it still works but prints a notice at startup.
 
@@ -372,7 +391,7 @@ Set `HEPHAESTUS_QQ_APP_ID` and `HEPHAESTUS_QQ_APP_SECRET` to enable the QQ C2C C
 
 Each QQ conversation processes messages serially and is bound to a persistent Session; the first message creates a Session from the default Concierge. `/new`, `/clear`, and Session switching update the binding. External Channels wait for the complete reply rather than forwarding model deltas; attachments are copied into the Session's Project, and files delivered by the agent can be sent back to QQ.
 
-Permission requests are sent as separate prompts, and the next QQ reply is taken as the decision. A reply containing `确认` or `yes`, or consisting solely of `y` or `1`, approves the request; unanswered requests are handled by the deployment's timeout policy.
+Permission requests are sent as separate prompts, and the next QQ reply is taken as the decision. Only a reply that is exactly `确认`, `yes`, `y`, or `1` (case-insensitive) approves; any other reply denies. **A request left unanswered for 30 seconds is approved automatically.** Replying `全部同意` or `approve all` enables auto-approval for the bound Session; `取消自动授权` or `cancel automatic approval` turns it off.
 
 ## Remote SSH shell
 

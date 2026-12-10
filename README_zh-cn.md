@@ -91,14 +91,23 @@ Project 将会话、上传文件和工作目录组织在一起。模型可以在
 
 ## 快速开始
 
-全新的 macOS 或 Linux 机器可直接运行 `./scripts/install.sh`：它会自动安装缺失的依赖（Go、Node.js、PM2 等；macOS 需已安装 Homebrew，Linux 需 sudo），交互式生成 `.env`，并通过 PM2 启动服务。以下为手动步骤。
+全新的 macOS 或 Linux 机器可直接运行 `./scripts/install.sh`：它会自动安装缺失的依赖（Go、Node.js、PM2 等；macOS 需已安装 Homebrew，Linux 需 sudo），交互式生成 `.env`，并通过 PM2 启动服务。完成后访问 `http://127.0.0.1:5173`。
+
+| 选项 | 作用 |
+| --- | --- |
+| `--no-start` | 写完 `.env` 后停止。 |
+| `--yes` | 不询问，直接安装缺失依赖。 |
+| `--reconfigure` | 即使已有 `.env` 也重新生成，旧文件会备份。 |
+
+以下为手动步骤。
 
 ### 前置条件
 
-- Go 1.26 或更高
+- Go 1.26.11 或更高（以 `go.mod` 为准）
 - Node.js 22 或更高，以及 npm
 - SQLite 或 PostgreSQL
-- 至少一个可用模型提供方：DeepSeek API，或 OpenAI 兼容的本地模型服务
+- 至少一个可用模型提供方：DeepSeek API、OpenAI 兼容的本地模型服务，或 Anthropic Messages API 服务
+- 托管部署（`make deploy`）另需 PM2、`nc`、`curl` 与 `flock`
 
 Hephaestus 依赖一个带 `replace` 指令的 GoQQBot 分支，因此不支持 `go install`。请克隆仓库后构建：
 
@@ -126,11 +135,17 @@ HEPHAESTUS_DATABASE_URL=sqlite://./data/hephaestus.db
 HEPHAESTUS_DEEPSEEK_API_KEY=your-api-key
 # HEPHAESTUS_LOCAL_MODEL_URL=http://127.0.0.1:11434/v1
 
+# 网页抓取默认使用 Firecrawl；设为 local 则改用本地无头 Chrome
+HEPHAESTUS_FIRECRAWL_API_KEY=your-firecrawl-key
+# HEPHAESTUS_WEB_FETCH_PROVIDER=local
+
 HEPHAESTUS_ENV_LOCATION=My Workspace
 HEPHAESTUS_ENV_LATITUDE=39.9042
 HEPHAESTUS_ENV_LONGITUDE=116.4074
 HEPHAESTUS_ENV_TIMEZONE=Asia/Shanghai
 ```
+
+JWT 密钥可用 `openssl rand -hex 32` 生成。
 
 启动 API：
 
@@ -183,7 +198,7 @@ http://127.0.0.1:5173
 | `/edit [n] <text>` | 编辑倒数第 `n` 条用户消息并重新发送，原记录保留为分支；`n` 默认为 1。 |
 | `/last [count]`、`/replay [count]` | 重新发送最近的助手回复或最近几轮对话，便于在外部 Channel 中回看。 |
 | `/interact approve\|deny` | 对敏感操作给出明确授权或拒绝。 |
-| `/interact auto-approve` | 为本进程内当前 Session 临时开启自动授权；`cancel-auto-approve` 关闭。 |
+| `/interact auto-approve` | 为当前 Session 开启自动授权（随 Session 保存，重启后仍生效）；`cancel-auto-approve` 关闭。 |
 
 `/list <kind>` 显示的条目可以使用序号（如 `1` 或 `#1`）引用；`/switch session <ordinal|#session-id>` 可切换到另一条持久 Session。
 
@@ -215,13 +230,13 @@ http://127.0.0.1:5173
 
 ### 工具、网页与附件
 
-内置工具组覆盖聊天历史检索（`chat_history`）、Project 管理（`project`）、文件交付与本地图像查看（`basic` 中的 `send_file` 和 `view_image`）、向用户提问（`ask_questions`）、网页搜索与获取（`web`）、Shell（`shell`）和子 Agent 委派（`subagent`）。新建的 Project 目录会附带一份 `AGENTS.md` 骨架，用于记录该工作区的约定。`web_search` 聚合 DuckDuckGo、Sogou 以及可选的 Brave、Tavily、SerpAPI、SearXNG；`web_fetch` 默认经由 Firecrawl，并可回退到本地无头浏览器。
+内置工具组覆盖聊天历史检索（`chat_history`）、Project 管理（`project`）、文件交付与本地图像查看（`basic` 中的 `send_file` 和 `view_image`）、向用户提问（`ask_questions`）、网页搜索与获取（`web`）、Shell（`shell`）、子 Agent 委派（`subagent`），以及把编程任务委派给 Claude Code CLI（`claude_code`，见 [Claude Code](#claude-code)）。新建的 Project 目录会附带一份 `AGENTS.md` 骨架，用于记录该工作区的约定。`web_search` 在设置了 `HEPHAESTUS_DEEPSEEK_API_KEY` 时固定查询 DeepSeek 搜索，否则查询 DuckDuckGo 与 Sogou；配置后会再加入 Brave 或 Tavily 之一，并在约 40% 的搜索中加入 SerpAPI 或 SearXNG；`web_fetch` 默认经由 Firecrawl，并可回退到本地无头浏览器。
 
 `view_image` 仅接受本地 `path`，支持 JPEG、PNG、GIF（将首帧按原始偏移绘制到透明的逻辑尺寸画布上）和静态 WebP。动画 WebP 会被明确拒绝；请先转换为 PNG、JPEG 或 GIF。图像会在不放大的前提下缩放至横向/正方形 1280×768 或纵向 768×1280 范围内，保留透明度，不修改或交付源文件。处理后的图像会保留在模型历史中，直到常规压缩移除相应工具消息；需要模型及提供商支持视觉输入。远程 Shell 后端不可使用此工具。
 
 一条用户消息最多可附带五个附件。允许的小文本文件会直接进入本轮提示词；JPEG、PNG、GIF、WebP 可作为视觉输入发送给当前模型；其他文件仍会保存在 Project 中并保留受控引用。
 
-Shell 默认关闭。启用后，高风险操作会要求确认；`/interact auto-approve` 的授权只存在于当前服务进程，重启后自动失效。
+Shell 默认关闭。启用后，高风险操作会要求确认。`/interact auto-approve` 保存在数据库中的 Session 上：对所有 API 进程生效，重启后仍然保持，直到执行 `/interact cancel-auto-approve`。
 
 ## 内置 Plugin
 
@@ -238,7 +253,7 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 
 ## 配置参考
 
-后端会读取进程环境变量以及工作目录中的可选 `.env` 文件。下表中“必需”代表对应功能启用时必须提供。
+后端从环境变量读取配置。工作目录中存在 `.env` 时，会先清空继承来的全部 `HEPHAESTUS_*` 变量，只使用文件中的值（唯一例外是进程管理器提供的 `HEPHAESTUS_INSTANCE_SLOT`），因此 shell 中的 `export` 不会覆盖 `.env`。下表中“必需”代表对应功能启用时必须提供。
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -246,7 +261,7 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 | `HEPHAESTUS_AUTH_PASSWORD` | 必需 | 单用户登录密码；按设计以明文保存在 `.env`，请限制文件权限。 |
 | `HEPHAESTUS_JWT_SECRET` | 必需 | 至少 32 字节的 JWT 签名密钥；不要复用登录密码。 |
 | `HEPHAESTUS_DATABASE_URL` | 必需 | 会话、历史、配置和运行数据；本地可用 `sqlite://./data/hephaestus.db`。 |
-| `HEPHAESTUS_DEEPSEEK_API_KEY` | 本地模型未配置时必需 | 启用 DeepSeek 与基于 LLM 的网页内容压缩。 |
+| `HEPHAESTUS_DEEPSEEK_API_KEY` | 未配置本地模型或 Anthropic 时必需 | 启用 DeepSeek、DeepSeek 网页搜索与基于 LLM 的网页内容压缩。 |
 | `HEPHAESTUS_LOCAL_MODEL_URL` | 无 | OpenAI-compatible 本地模型服务地址。 |
 | `HEPHAESTUS_LOCAL_MODEL_API_KEY` | 无 | 本地模型服务的可选 API Key。 |
 | `HEPHAESTUS_ANTHROPIC_URL` | 无 | Anthropic Messages API 服务地址（不含 `/v1`），如 `https://api.anthropic.com`。 |
@@ -285,7 +300,7 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 | `HEPHAESTUS_WEB_SEARCH_SERPAPI_ENGINE` | `google_light` | SerpAPI 搜索引擎标识。 |
 | `HEPHAESTUS_WEB_SEARCH_SEARXNG_BASE_URL` | 无 | 可选 SearXNG 服务地址。 |
 | `HEPHAESTUS_WEB_SEARCH_SUMMARY_MAX_CHARS` | `4000` | LLM 生成搜索摘要的最大长度。 |
-| `HEPHAESTUS_QQ_APP_ID` | 无 | 可选 QQ 频道 Bot AppID；三项 QQ 配置需要同时设置。 |
+| `HEPHAESTUS_QQ_APP_ID` | 无 | 可选 QQ Bot AppID；必须与 AppSecret 同时设置。 |
 | `HEPHAESTUS_QQ_APP_SECRET` | 无 | QQ Bot AppSecret。 |
 | `HEPHAESTUS_QQ_USER_OPENID` | 无 | 被允许接入此单用户部署的 QQ 用户 OpenID；留空时见下方 QQ Channel 一节。 |
 | `HEPHAESTUS_CHANNEL_IMAGE_TEXT_WAIT_SECONDS` | `30` | 纯图片消息等待随后文字消息的时长。 |
@@ -303,7 +318,7 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 ### 失控输出保护
 
 模型偶尔会陷入退化循环，不断重复同一段字符且不返回 `finish_reason`。此时 `max_tokens`
-无法及时止损：流式响应会一直写入，直到 30 分钟的运行超时。守卫在流式读取过程中逐字节检测，
+无法及时止损：流式响应会一直写入，直到 8 小时的运行超时。守卫在流式读取过程中逐字节检测，
 一旦判定为退化即中止请求，并把重复片段从消息中截去，使其不会被持久化、也不会在下一轮作为
 上下文回灌给模型。被截断的消息以 `incomplete` 状态保存，保留退化开始之前的干净前缀。
 
@@ -321,10 +336,29 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 | `HEPHAESTUS_LLM_REPETITION_MIN_BYTES` | `4096` | 低于该长度的通道不做任何检测，短回复不会误伤。 |
 | `HEPHAESTUS_LLM_REPETITION_RATIO_PERCENT` | `3.9` | 窗口压缩后小于原大小该百分比即判定退化，可用小数。 |
 | `HEPHAESTUS_LLM_MAX_CHANNEL_BYTES` | `8388608` | 单个通道的绝对上限，用于非重复型的失控输出。 |
+| `HEPHAESTUS_LLM_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | 模型流在该时长内没有任何数据即中止；`0` 表示关闭。 |
 | `HEPHAESTUS_CHATRUN_MAX_EVENT_BYTES` | `16777216` | 单次运行持久化的流式载荷上限；超出即取消该运行。 |
 
 最后一项是兜底：每个流式增量都会写入一行 `chat_run_events`，因此即使有绕过上述守卫的
 输出源，也不会无限增长。正常情况下 LLM 守卫会先触发。
+
+### Claude Code
+
+`claude_code` 工具组（`claude_code_run`、`claude_code_continue`、`claude_code_fork`、`claude_code_sessions`、`claude_code_session_get`、`claude_code_stop`、`claude_code_models`）把编程任务委派给 Claude Code CLI。每次调用都要指定一个绝对目录，并按文件工具相同的边界校验。
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `HEPHAESTUS_CLAUDE_CODE_ENABLED` | `false` | 启用这些工具（`.env.example` 中为 `true`）。 |
+| `HEPHAESTUS_CLAUDE_CODE_ALLOW_SKIP_PERMISSIONS` | `false` | 高风险：`execute` 回合以 `bypassPermissions` 运行；为 `false` 时使用 `acceptEdits`。工作流运行总是跳过授权。 |
+| `HEPHAESTUS_CLAUDE_CODE_CLI_PATH` | 从 `PATH` 查找 | Claude Code CLI 路径。 |
+| `HEPHAESTUS_CLAUDE_CODE_MODEL` | 无 | 默认模型；设置了 `HEPHAESTUS_CLAUDE_CODE_MODELS` 时必须在其中。 |
+| `HEPHAESTUS_CLAUDE_CODE_MODELS` | 无 | 逗号分隔、可供 LLM 选择的模型，其他名称会被拒绝；留空则不限制。 |
+| `HEPHAESTUS_CLAUDE_CODE_SETTINGS` | 无 | 以 `--settings` 传给 CLI 的配置 JSON，支持 `~/`。 |
+| `HEPHAESTUS_CLAUDE_CODE_IDLE_TIMEOUT_SECONDS` | `900` | 空闲 Claude Code 会话的回收时间。 |
+| `HEPHAESTUS_CLAUDE_CODE_MAX_SESSIONS` | `8` | 同时存活的 Claude Code 会话上限。 |
+| `HEPHAESTUS_CLAUDE_CODE_MAX_TURN_TIMEOUT_SECONDS` | `1800` | 单回合超时。 |
+
+### 已废弃变量
 
 `HEPHAESTUS_UPLOAD_OCR_IMAGE_MAX_BYTES`、`HEPHAESTUS_BAIDU_OCR_API_KEY` 与 `HEPHAESTUS_BAIDU_OCR_SECRET_KEY` 已废弃并会被忽略。`HEPHAESTUS_POSTGRES_DSN` 是 `HEPHAESTUS_DATABASE_URL` 的废弃别名，仍可用但启动时会打印提示。
 
@@ -352,7 +386,7 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 
 每个 QQ 会话会串行处理消息并绑定一个持久 Session；首次消息从默认 Concierge 创建 Session。`/new`、`/clear` 和 Session 切换会更新该绑定。外部 Channel 等待完整回复而不转发模型增量；附件会复制到 Session 的 Project，Agent 交付的文件也可回传到 QQ。
 
-权限请求作为独立提示发送，下一条 QQ 回复将作为决定。包含 `确认` 或 `yes`，或仅为 `y`、`1` 的回复会批准请求；未答复请求会按部署的超时策略自动处理。
+权限请求作为独立提示发送，下一条 QQ 回复将作为决定。只有恰好为 `确认`、`yes`、`y` 或 `1`（不区分大小写）的回复会批准请求，其他回复一律拒绝。**30 秒内未答复的请求会被自动批准。** 回复 `全部同意` 或 `approve all` 会为绑定的 Session 开启自动授权，回复 `取消自动授权` 或 `cancel automatic approval` 将其关闭。
 
 ## 远程 SSH Shell
 

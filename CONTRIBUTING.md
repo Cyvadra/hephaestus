@@ -2,12 +2,13 @@
 
 ## 环境
 
-- Go 1.26 或更高（版本以 `go.mod` 为准）
+- Go 1.26.11 或更高（版本以 `go.mod` 为准）
 - Node.js 22 或更高，以及 npm
 - SQLite 即可满足本地开发；Postgres 仅集成测试需要
 
 ```sh
-cp .env.example .env   # 至少填入认证信息与一个模型来源
+cp .env.example .env   # 至少填入认证信息、JWT 密钥、一个模型来源、环境位置与经纬度，
+                       # 以及 Firecrawl Key（或设置 HEPHAESTUS_WEB_FETCH_PROVIDER=local）
 go run ./cmd/hephaestus
 cd frontend && npm install && npm run dev
 ```
@@ -63,7 +64,9 @@ CI 会重新生成 Swagger 并比对 `docs/swagger`，未同步会导致失败�
 
 ## 测试
 
-`make test` 默认在 SQLite 上运行全部测试。设置 `HEPHAESTUS_TEST_POSTGRES_DSN` 后，`make test-integration` 会在真实 Postgres 上运行 `TestIntegration_*`；`internal/store` 与 `internal/chatrun` 中依赖 Postgres 的测试也只在该变量存在时执行，否则整包跳过。
+`make test` 在没有 Postgres 的情况下运行，但并非全部测试都会执行：`internal/chatrun`、`internal/subagent`、`internal/workflow`、`internal/resume`、`internal/project`、`internal/store` 与 `internal/registry` 中依赖 Postgres 的测试只在设置了 `HEPHAESTUS_TEST_POSTGRES_DSN` 时运行，否则跳过（`internal/job` 与 `internal/instance` 会改用临时 SQLite）。
+
+设置该变量后，`make test-integration` 只运行名为 `TestIntegration*` 的测试。要在 Postgres 上跑完所有受该变量控制的测试，请直接运行 `go test -p 1 ./...`。CI 的 Postgres 任务使用 `make test-integration`，因此其余受控测试目前不在 CI 中运行。
 
 该变量必须指向一个**专用**数据库：测试会建表并直接写入，不应与 `HEPHAESTUS_DATABASE_URL` 相同。测试需要能从空库跑通，因此用到会话的用例必须自己创建 `projects` 与 `sessions` 记录（见 `internal/chatrun/service_test.go` 的 `seedSession`），不要依赖库中已有的数据。
 

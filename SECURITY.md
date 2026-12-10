@@ -28,7 +28,8 @@ Hephaestus 是**单用户**平台：它假定登录者本人可信，并且默�
 
 - 不要把监听端口直接暴露到互联网。默认绑定回环地址；远程访问请使用 SSH 端口转发，或置于终止 TLS 的反向代理之后。
 - 在反向代理后部署时，必须设置 `HEPHAESTUS_COOKIE_SECURE=true`。否则 Hephaestus 看到的是明文 HTTP 请求，会话 Cookie 不会带上 `Secure` 属性。
-- 监听非回环地址且未设置该变量时，启动日志会给出警告。
+- 监听非回环地址时，启动日志会给出警告。
+- 注意：`make deploy` / `scripts/install.sh` 部署的前端（`npm run preview`）监听 `0.0.0.0:5173`，并把 `/api` 代理到后端。即使 API 只绑定回环地址，5173 端口也会把已认证的 API 暴露到网络上；请用防火墙限制该端口，或置于终止 TLS 的反向代理之后。
 
 ## 能力开关不是安全边界
 
@@ -36,7 +37,10 @@ Hephaestus 是**单用户**平台：它假定登录者本人可信，并且默�
 
 - `HEPHAESTUS_SHELL_ENABLED=true` 允许模型执行 Shell 命令。内置的高危命令模式匹配（`sudo`、`shutdown`、fork 炸弹、管道到 shell 等）只拦截常见误操作，可以被轻易绕过（例如改写命令或通过 `python -c`），它的作用是触发人工确认，而不是阻断攻击。
 - `HEPHAESTUS_PROJECT_ACCESS_OVERRIDE=true` 取消文件工具对 Project 目录与系统临时目录的限制，使其可访问任意路径。
-- `/interact auto-approve` 的自动授权仅存在于当前服务进程内，重启后失效。
+- `/interact auto-approve` 的自动授权保存在数据库的 Session 上，对所有 API 进程生效，**重启后仍然有效**，直到 `/interact cancel-auto-approve`。
+- `HEPHAESTUS_CLAUDE_CODE_ENABLED=true`（`.env.example` 与默认 Concierge 已启用）允许模型通过 Claude Code CLI 在 Project 目录中编辑文件。`HEPHAESTUS_CLAUDE_CODE_ALLOW_SKIP_PERMISSIONS=true` 时 `execute` 回合跳过 Claude Code 自身的授权；**工作流运行无论该开关如何都会跳过授权**。
+- 工作流步骤与子 Agent（`spawn` / `fork`）的权限请求会自动批准，不经人工确认。
+- QQ Channel 中的权限请求 **30 秒内未答复即自动批准**。
 
 启用 Shell 或路径覆盖，等同于把执行该进程的操作系统账户的全部权限交给模型。请结合部署环境谨慎评估。
 

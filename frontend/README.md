@@ -35,6 +35,8 @@ SPA fallback is required for refreshing or directly opening a nested URL.
 
 ```sh
 npm run lint
+npx tsc -b
+npm test
 npm run build
 ```
 

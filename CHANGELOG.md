@@ -6,9 +6,16 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 
 ## [Unreleased]
 
-首个面向外部开发者的公开版本，主要是发布前的整理。
-
 ### Added
+
+- **零停机蓝绿部署**：`make deploy` 在空闲槽位启动新版本，经 `HEPHAESTUS_HANDOFF_SOCKET` 移交监听套接字；旧进程排空，继续完成运行中的对话、子 Agent、Workflow 与 Job（上限 `HEPHAESTUS_DRAIN_TIMEOUT_SECONDS`），针对这些运行的请求由新进程转发。新增 `HEPHAESTUS_INSTANCE_SLOT`。
+- 转向（steering）指令持久化：运行结束仍未送达的指令会在后续轮次中交付，进程切换后也能恢复。
+- `/btw` 临时追问与 `/compact` 手动压缩。
+- `view_image` 工具，以及工具返回可供模型查看的图像。
+- Shell 支持通过 PTY 运行交互式命令；硬性拦截扫描根目录等命令；超时上限提高到 900 秒。
+- `claude_code` 工具组：把编程任务委派给 Claude Code CLI，配置见 README 的 `HEPHAESTUS_CLAUDE_CODE_*`。
+- `HEPHAESTUS_LLM_STREAM_IDLE_TIMEOUT_SECONDS`：模型流长时间无数据即中止（默认 120 秒）。
+- 外部通道可回答 `ask_questions` 提问。
 
 - `GET /healthz` 健康检查端点：公开、不访问数据库，返回运行状态与构建版本。
 - `hephaestus --version` 输出构建版本；`make build-server` 通过 `git describe` 注入。
@@ -19,7 +26,7 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 - GitHub Actions CI：Go 构建、vet、race 测试、golangci-lint、govulncheck、Swagger 新鲜度检查，Postgres 集成测试，以及前端 lint / 类型检查 / 测试 / 构建。
 - `CONTRIBUTING.md`、`SECURITY.md`、`THIRD_PARTY_NOTICES.md` 与本变更日志。
 - `make lint` 与 `make check`，配套 `.golangci.yml` 固定 lint 规则集。
-- `POST /sessions` 接受 `auto_approve`：可在会话创建时即开启「全部允许」，无需创建后再改一次。该策略与 `/interact auto-approve` 一样只属于当前服务进程。
+- `POST /sessions` 接受 `auto_approve`：可在会话创建时即开启「全部允许」，无需创建后再改一次。
 - 失控输出守卫：流式响应中检测模型退化（重复字符、重复短语或重复整句，且不返回 `finish_reason`），及时中止请求并截去重复片段，避免其被持久化并在下一轮回灌为上下文；被截断的消息以 `incomplete` 状态保留干净前缀，中止原因写入日志。作用于 content、reasoning 与工具调用参数三类通道，阈值由 `HEPHAESTUS_LLM_REPETITION_*` 与 `HEPHAESTUS_LLM_MAX_CHANNEL_BYTES` 配置，详见 README。
 - `HEPHAESTUS_CHATRUN_MAX_EVENT_BYTES`：单次对话运行可持久化的流式载荷上限，超出即取消运行，防止 `chat_run_events` 无限增长。
 - `claude_code_run` / `claude_code_continue` 新增可选 `effort` 参数（`low`/`medium`/`high`/`xhigh`/`max`）：未指定时默认 `low`，`plan` 模式默认 `medium`；显式取值会被 Claude Code 会话记住，后续回合沿用，直到再次指定。续跑时若生效的 effort 与进程启动时不同，会重启 CLI 进程并从磁盘恢复会话。
@@ -27,6 +34,8 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 - `claude_code_run` / `claude_code_continue` 的结果新增 `mode` 与 `effort`，反映该回合实际使用的取值。
 
 ### Changed
+
+- **自动授权改为持久化**：`/interact auto-approve`、界面中的「全部允许」与 `POST /sessions` 的 `auto_approve` 现保存在 `sessions.auto_approve` 列中，对所有进程生效且重启后仍然有效（此前仅存在于当前进程）。
 
 - API 默认以 Gin release 模式运行；`GIN_MODE` 仍可覆盖。
 - `.env.example` 默认使用 SQLite，并移除与特定主机相关的取值。
