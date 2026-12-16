@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -14,6 +15,8 @@ var webProviderIntervals = map[string]time.Duration{"sogou": time.Second}
 
 type webProviderQueue struct {
 	requests chan webProviderRequest
+	// pausedUntil (unix nanoseconds) holds every release until it passes.
+	pausedUntil atomic.Int64
 }
 
 type webProviderRequest struct {
@@ -40,18 +43,7 @@ func newWebProviderQueuesWithInterval(interval time.Duration) *webProviderQueues
 }
 
 func (q *webProviderQueues) wait(ctx context.Context, provider string) error {
-	q.mu.Lock()
-	queue := q.queues[provider]
-	if queue == nil {
-		queue = &webProviderQueue{requests: make(chan webProviderRequest, 64)}
-		q.queues[provider] = queue
-		interval := q.interval
-		if override, ok := q.overrides[provider]; ok {
-			interval = override
-		}
-		go queue.run(interval)
-	}
-	q.mu.Unlock()
+	queue := q.queueFor(provider)
 
 	request := webProviderRequest{ctx: ctx, ready: make(chan error, 1)}
 	select {
@@ -67,30 +59,77 @@ func (q *webProviderQueues) wait(ctx context.Context, provider string) error {
 	}
 }
 
+// cooldown pauses provider for d after it reported a rate limit. It returns
+// at once: the queue applies the pause to every release from now on,
+// including requests already waiting.
+func (q *webProviderQueues) cooldown(provider string, d time.Duration) {
+	queue := q.queueFor(provider)
+	until := time.Now().Add(d).UnixNano()
+	for {
+		current := queue.pausedUntil.Load()
+		if current >= until || queue.pausedUntil.CompareAndSwap(current, until) {
+			return
+		}
+	}
+}
+
+// coolingDown reports whether provider is paused after a rate limit.
+func (q *webProviderQueues) coolingDown(provider string) bool {
+	return time.Now().UnixNano() < q.queueFor(provider).pausedUntil.Load()
+}
+
+// queueFor returns the provider's queue, starting it on first use.
+func (q *webProviderQueues) queueFor(provider string) *webProviderQueue {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if queue := q.queues[provider]; queue != nil {
+		return queue
+	}
+	queue := &webProviderQueue{requests: make(chan webProviderRequest, 64)}
+	q.queues[provider] = queue
+	interval := q.interval
+	if override, ok := q.overrides[provider]; ok {
+		interval = override
+	}
+	go queue.run(interval)
+	return queue
+}
+
 func (q *webProviderQueue) run(interval time.Duration) {
 	var next time.Time
 	for request := range q.requests {
-		if err := request.ctx.Err(); err != nil {
+		if err := q.waitForRelease(request.ctx, next); err != nil {
 			request.ready <- err
 			continue
 		}
-		if delay := time.Until(next); delay > 0 {
-			timer := time.NewTimer(delay)
-			select {
-			case <-timer.C:
-			case <-request.ctx.Done():
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-				request.ready <- request.ctx.Err()
-				continue
-			}
-		}
 		next = time.Now().Add(interval)
 		request.ready <- nil
+	}
+}
+
+// waitForRelease blocks until both the pacing slot and any cooldown have
+// passed. It re-checks after each sleep because a cooldown can arrive while
+// it waits.
+func (q *webProviderQueue) waitForRelease(ctx context.Context, next time.Time) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		release := next
+		if paused := time.Unix(0, q.pausedUntil.Load()); paused.After(release) {
+			release = paused
+		}
+		delay := time.Until(release)
+		if delay <= 0 {
+			return nil
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
 	}
 }
 

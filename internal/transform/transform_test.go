@@ -88,6 +88,60 @@ func TestLimitToolExchangeContentOmitsResultWhenArgumentsFillBudget(t *testing.T
 	}
 }
 
+// Tool output can carry Latin-1 or mid-rune slices, which Postgres rejects.
+func TestLimitToolExchangeContentSanitizesInvalidUTF8(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+	}{
+		{"lone continuation byte", "\x80"},
+		{"continuation byte after ASCII", "abc\xb3def"},
+		{"stray lead byte mid-string", "abc\xe7def"},
+		{"trailing two-byte lead", "abc\xe2"},
+		{"trailing three-byte lead", "\xef"},
+		{"truncated CJK tail", "你好"[:4]},
+		{"truncated bytes with newline", "\xe7\x0a\xb9"},
+		{"NUL mixed with invalid bytes", "a\x00\xb3b"},
+	}
+	for _, c := range cases {
+		got := LimitToolExchangeContent("{}", c.in)
+		if !utf8.ValidString(got) {
+			t.Errorf("%s: result is invalid UTF-8: %q", c.name, got)
+		}
+		if strings.ContainsRune(got, 0) {
+			t.Errorf("%s: result still contains a NUL byte: %q", c.name, got)
+		}
+	}
+}
+
+func TestLimitToolExchangeContentKeepsValidTextIntact(t *testing.T) {
+	const content = "你好，世界 — fine"
+	if got := LimitToolExchangeContent("{}", content); got != content {
+		t.Fatalf("result = %q, want unchanged %q", got, content)
+	}
+}
+
+// U+FFFD is wider than the byte it replaces, so sanitizing precedes the budget.
+func TestLimitToolExchangeContentStaysWithinBudgetAfterSanitizing(t *testing.T) {
+	const budget = 64
+	arguments := strings.Repeat("a", MaxToolExchangeBytes-1-budget)
+	got := LimitToolExchangeContent(arguments, strings.Repeat("\x80", budget))
+	if !utf8.ValidString(got) {
+		t.Fatalf("result is invalid UTF-8: %q", got)
+	}
+	if len(arguments)+len(got) >= MaxToolExchangeBytes {
+		t.Fatalf("combined size = %d, must stay below %d", len(arguments)+len(got), MaxToolExchangeBytes)
+	}
+}
+
+func TestLimitTextBytesNonPositiveLimitReturnsEmpty(t *testing.T) {
+	for _, limit := range []int{0, -1, -1000} {
+		if got := LimitTextBytes("abc", limit); got != "" {
+			t.Errorf("LimitTextBytes(limit=%d) = %q, want empty", limit, got)
+		}
+	}
+}
+
 // compressClient returns a client whose chat-completions response carries
 // response, plus a channel delivering the request body for prompt assertions.
 func compressClient(t *testing.T, response string) (*llm.Client, <-chan string) {

@@ -68,3 +68,51 @@ func TestWebProviderQueueHonorsCancellationWhileWaiting(t *testing.T) {
 		t.Fatalf("canceled wait took %v", elapsed)
 	}
 }
+
+// After a 429 the provider queue must hold every subsequent request for the
+// cooldown, so a rate-limited provider stops receiving traffic.
+func TestWebProviderQueueCooldownDelaysSubsequentRequests(t *testing.T) {
+	const cooldown = 80 * time.Millisecond
+	queues := newWebProviderQueuesWithInterval(time.Millisecond)
+	ctx := context.Background()
+	if err := queues.wait(ctx, "brave"); err != nil {
+		t.Fatal(err)
+	}
+	queues.cooldown("brave", cooldown)
+	started := time.Now()
+	if err := queues.wait(ctx, "brave"); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(started); elapsed < cooldown-10*time.Millisecond {
+		t.Fatalf("request released after %v, want at least %v", elapsed, cooldown)
+	}
+}
+
+// A cooldown for one provider must not slow down any other provider.
+func TestWebProviderQueueCooldownIsPerProvider(t *testing.T) {
+	queues := newWebProviderQueuesWithInterval(time.Millisecond)
+	ctx := context.Background()
+	queues.cooldown("brave", time.Second)
+	started := time.Now()
+	if err := queues.wait(ctx, "tavily"); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
+		t.Fatalf("unrelated provider waited %v", elapsed)
+	}
+}
+
+// The cooldown must be cancellable rather than blocking shutdown.
+func TestWebProviderQueueCooldownWaitHonorsCancellation(t *testing.T) {
+	queues := newWebProviderQueuesWithInterval(time.Millisecond)
+	queues.cooldown("brave", time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	started := time.Now()
+	if err := queues.wait(ctx, "brave"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("wait error = %v, want context canceled", err)
+	}
+	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
+		t.Fatalf("canceled wait took %v", elapsed)
+	}
+}

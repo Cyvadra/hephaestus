@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -191,6 +192,9 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *toolk
 	}
 	providers, results, err := t.search(ctx, query)
 	if err != nil {
+		if errors.Is(err, errNoResults) {
+			return toolkit.NewToolResult(fmt.Sprintf("web_search: no results for query %q", query))
+		}
 		return t.errorResult(err.Error())
 	}
 	rendered := RenderSearchResults(providers, query, results)
@@ -220,6 +224,13 @@ type providerResponse struct {
 	err     error
 }
 
+// errNoResults reports that every provider answered and none found anything:
+// a normal outcome of the query, not a provider failure.
+var errNoResults = errors.New("no results")
+
+// errProviderCoolingDown marks a provider skipped during a rate-limit pause.
+var errProviderCoolingDown = errors.New("rate limited, cooling down")
+
 // selectedProviders applies the request-level selection policy: all fixed
 // providers, one configured primary, and occasionally one configured extra.
 func (t *WebSearchTool) selectedProviders() []Provider {
@@ -243,6 +254,12 @@ func (t *WebSearchTool) search(ctx context.Context, query string) ([]string, []S
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
+			// Skip a provider in a rate-limit cooldown rather than holding
+			// every other provider's results until the pause ends.
+			if sharedWebProviderQueues.coolingDown(provider.Name()) {
+				responses[index] = providerResponse{name: provider.Name(), err: errProviderCoolingDown}
+				return
+			}
 			if err := sharedWebProviderQueues.wait(ctx, provider.Name()); err != nil {
 				responses[index] = providerResponse{name: provider.Name(), err: err}
 				return
@@ -260,6 +277,7 @@ func (t *WebSearchTool) search(ctx context.Context, query string) ([]string, []S
 	var failures []string
 	var successfulProviders []string
 	var aggregated []SearchResult
+	var empty []string
 	for _, response := range responses {
 		if response.err != nil {
 			t.warnProviderFailure(query, response.name, response.err.Error())
@@ -267,14 +285,19 @@ func (t *WebSearchTool) search(ctx context.Context, query string) ([]string, []S
 			continue
 		}
 		if len(response.results) == 0 {
-			t.warnProviderFailure(query, response.name, "no results")
-			failures = append(failures, response.name+": no results")
+			empty = append(empty, response.name) // answered with nothing: not a failure
 			continue
 		}
 		successfulProviders = append(successfulProviders, response.name)
 		aggregated = append(aggregated, response.results[:min(len(response.results), providerResultLimit)]...)
 	}
 	if len(aggregated) == 0 {
+		if len(failures) == 0 {
+			return nil, nil, errNoResults
+		}
+		if len(empty) > 0 {
+			return nil, nil, fmt.Errorf("no results from %s; failed: %s", strings.Join(empty, ", "), strings.Join(failures, "; "))
+		}
 		return nil, nil, fmt.Errorf("all providers failed: %s", strings.Join(failures, "; "))
 	}
 

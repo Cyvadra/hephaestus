@@ -8,8 +8,12 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Cyvadra/ds4"
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+
 	"github.com/Cyvadra/hephaestus/internal/interaction"
 	"github.com/Cyvadra/hephaestus/internal/llm"
 	"github.com/Cyvadra/hephaestus/internal/notify"
@@ -598,5 +602,59 @@ func TestBeginToolAudit_SkipsNonAuditedTool(t *testing.T) {
 	runner := testRunner(&fakeLLM{}, nil)
 	if id := runner.beginToolAudit(AuditOwner{}, echoTool{name: "echo"}, ds4.ToolCall{}, map[string]any{}); id != 0 {
 		t.Fatalf("expected non-audited tool to skip audit, got audit id %d", id)
+	}
+}
+
+// auditRunner returns a runner backed by an in-memory database holding only
+// the audit table, plus the ID of a freshly created audit row.
+func auditRunner(t *testing.T) (*Runner, *gorm.DB, uint) {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	if err := db.AutoMigrate(&store.ToolAudit{}); err != nil {
+		t.Fatalf("migrate tool audit: %v", err)
+	}
+	row := store.ToolAudit{ToolName: "shell", ToolCallID: "call-1"}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatalf("create audit row: %v", err)
+	}
+	return NewRunner(&fakeLLM{}, plugin.NewRegistry(notify.New("")), nil, db, notify.New("")), db, row.ID
+}
+
+func reloadAudit(t *testing.T, db *gorm.DB, id uint) store.ToolAudit {
+	t.Helper()
+	var got store.ToolAudit
+	if err := db.First(&got, id).Error; err != nil {
+		t.Fatalf("reload audit row: %v", err)
+	}
+	return got
+}
+
+// Invalid UTF-8 in tool output made the Postgres UPDATE fail, leaving the
+// audit row with a NULL result.
+func TestFinishToolAudit_SanitizesInvalidUTF8(t *testing.T) {
+	runner, db, id := auditRunner(t)
+	runner.finishToolAudit(id, `{"command":"cat latin1.txt"}`, &toolkit.ToolResult{
+		ForLLM:  "caf\xe9 \xe7\x0a\xb9 你好",
+		IsError: true,
+	})
+	got := reloadAudit(t, db, id)
+	if !utf8.ValidString(got.Result) || !strings.Contains(got.Result, "你好") {
+		t.Fatalf("persisted result = %q, want sanitized text", got.Result)
+	}
+	if !got.IsError {
+		t.Fatal("persisted result lost the tool's error flag")
+	}
+}
+
+func TestFinishToolAudit_PersistsValidResultUnchanged(t *testing.T) {
+	runner, db, id := auditRunner(t)
+	const content = "plain 中文 output"
+	runner.finishToolAudit(id, "{}", toolkit.NewToolResult(content))
+	got := reloadAudit(t, db, id)
+	if got.Result != content || got.IsError {
+		t.Fatalf("persisted row = %q (error %v), want %q", got.Result, got.IsError, content)
 	}
 }

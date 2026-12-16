@@ -28,18 +28,21 @@ const EstimateDivisor = 2.0
 // serialized arguments plus any result exposed or persisted by the runtime.
 const MaxToolExchangeBytes = 256 * 1024
 
-// LimitToolExchangeContent bounds content so arguments plus the returned text
-// remain strictly below MaxToolExchangeBytes.
+// SanitizeText removes NUL bytes and replaces invalid UTF-8 with U+FFFD:
+// Postgres text and jsonb columns reject both (SQLSTATE 22021).
+func SanitizeText(text string) string {
+	return strings.ToValidUTF8(strings.ReplaceAll(text, "\x00", ""), "\uFFFD")
+}
+
+// LimitToolExchangeContent sanitizes content and bounds it so arguments plus
+// the returned text remain strictly below MaxToolExchangeBytes.
 func LimitToolExchangeContent(arguments, content string) string {
 	remaining := MaxToolExchangeBytes - 1 - len(arguments)
 	if remaining <= 0 {
 		return ""
 	}
-	// Tool output (e.g. a shell command run against a binary file) can
-	// contain raw NUL bytes, which Postgres text columns reject outright
-	// (SQLSTATE 22021). Strip them before this content is ever persisted.
-	content = strings.ReplaceAll(content, "\x00", "")
-	return LimitTextBytes(content, remaining)
+	// Sanitize first: U+FFFD is wider than the byte it replaces.
+	return LimitTextBytes(SanitizeText(content), remaining)
 }
 
 // TruncateRunes returns at most limit runes of content and the number of
@@ -53,9 +56,13 @@ func TruncateRunes(content string, limit int) (string, int) {
 }
 
 // LimitTextBytes preserves the beginning and end of UTF-8 text within a byte
-// budget. The returned string is always valid UTF-8 and never exceeds limit.
+// budget. The returned string never exceeds limit (empty for a non-positive
+// limit) and never splits a rune.
 func LimitTextBytes(content string, limit int) string {
-	if limit <= 0 || len(content) <= limit {
+	if limit <= 0 {
+		return ""
+	}
+	if len(content) <= limit {
 		return content
 	}
 	marker := "\n[... middle omitted ...]\n"
@@ -204,10 +211,8 @@ func Compress(ctx context.Context, client *llm.Client, prior []Message, messages
 		return Message{}, fmt.Errorf("transform: compress: llm call: %w", err)
 	}
 
-	// Postgres jsonb rejects \u0000, and this text is persisted in the
-	// compression row.
-	content = strings.ReplaceAll(content, "\x00", "")
-	content = strings.TrimSpace(content)
+	// This text is persisted in the compression row.
+	content = strings.TrimSpace(SanitizeText(content))
 	if content == "" {
 		return Message{}, ErrCompressionEmpty
 	}

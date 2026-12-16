@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -354,8 +353,11 @@ func (r *Runner) runToolCalls(ctx context.Context, req Request, callIndex int, a
 			streamedBytes := 0
 			result := r.executeTool(toolCtx, req, allowedTools, tc, turn.History, func(chunk string) {
 				if req.OnDelta != nil && !calls[idx].detached.Load() {
-					chunk = transform.LimitToolExchangeContent(tc.Function.Arguments, chunk)
 					remaining := transform.MaxToolExchangeBytes - 1 - len(tc.Function.Arguments) - streamedBytes
+					if remaining <= 0 {
+						return
+					}
+					chunk = transform.LimitToolExchangeContent(tc.Function.Arguments, chunk)
 					chunk = transform.LimitTextBytes(chunk, remaining)
 					streamedBytes += len(chunk)
 					if chunk == "" {
@@ -613,9 +615,6 @@ const (
 // completion, so a call that never returns does not pin its turn forever.
 var lateToolWaitLimit = time.Hour
 
-// stripNUL removes NUL bytes, which Postgres rejects in text and jsonb.
-func stripNUL(text string) string { return strings.ReplaceAll(text, "\x00", "") }
-
 func truncateHead(text string, limit int) string {
 	if len(text) <= limit {
 		return text
@@ -665,15 +664,15 @@ func (r *Runner) collectAbandoned(req Request, toolCalls []ds4.ToolCall, calls [
 			SessionID:  *req.Audit.SessionID,
 			ToolCallID: tc.ID,
 			Tool:       tc.Function.Name,
-			Arguments:  stripNUL(truncateHead(tc.Function.Arguments, lateToolFieldBytes)),
+			Arguments:  transform.SanitizeText(truncateHead(tc.Function.Arguments, lateToolFieldBytes)),
 			StartedAt:  calls[execution.index].startedAt,
 			SteeredAt:  steeredAt,
 			EndedAt:    execution.endedAt,
 			IsError:    execution.result.IsError,
-			Output:     stripNUL(output),
+			Output:     transform.SanitizeText(output),
 		}
 		if process, ok := calls[execution.index].interrupter.Process(); ok {
-			late.PID, late.Command, late.StartedAt = process.PID, stripNUL(truncateHead(process.Command, lateToolFieldBytes)), process.StartedAt
+			late.PID, late.Command, late.StartedAt = process.PID, transform.SanitizeText(truncateHead(process.Command, lateToolFieldBytes)), process.StartedAt
 		}
 		if err := r.lateTools.RecordLateToolResult(late); err != nil {
 			log.Printf("agent: record late result of tool call %s: %v", tc.ID, err)
@@ -693,7 +692,7 @@ func (r *Runner) recordGaveUp(req Request, toolCalls []ds4.ToolCall, calls []too
 			SessionID:  *req.Audit.SessionID,
 			ToolCallID: tc.ID,
 			Tool:       tc.Function.Name,
-			Arguments:  stripNUL(truncateHead(tc.Function.Arguments, lateToolFieldBytes)),
+			Arguments:  transform.SanitizeText(truncateHead(tc.Function.Arguments, lateToolFieldBytes)),
 			StartedAt:  calls[index].startedAt,
 			SteeredAt:  steeredAt,
 			EndedAt:    time.Now(),
@@ -701,7 +700,7 @@ func (r *Runner) recordGaveUp(req Request, toolCalls []ds4.ToolCall, calls []too
 			Output:     fmt.Sprintf("Stopped watching this call after %s; it may still be running.", lateToolWaitLimit),
 		}
 		if process, ok := calls[index].interrupter.Process(); ok {
-			late.PID, late.Command, late.StartedAt = process.PID, stripNUL(truncateHead(process.Command, lateToolFieldBytes)), process.StartedAt
+			late.PID, late.Command, late.StartedAt = process.PID, transform.SanitizeText(truncateHead(process.Command, lateToolFieldBytes)), process.StartedAt
 		}
 		if err := r.lateTools.RecordLateToolResult(late); err != nil {
 			log.Printf("agent: record unfinished tool call %s: %v", tc.ID, err)
@@ -776,7 +775,8 @@ func (r *Runner) beginToolAudit(audit AuditOwner, tool toolkit.Tool, tc ds4.Tool
 	if !ok || !audited.Audited() {
 		return 0
 	}
-	encoded, err := json.Marshal(args)
+	// jsonb rejects \u0000, so strip NULs or the audit row is lost.
+	encoded, err := json.Marshal(sanitizeAuditValue(args))
 	if err != nil {
 		r.notify.Warn("agent: marshal audit arguments for tool %q: %v", tc.Function.Name, err)
 		return 0
@@ -839,4 +839,27 @@ func (r *Runner) trackConsecutiveToolCall(ctx context.Context, req Request, last
 	}
 	*consecutiveToolCalls = 1
 	return nil
+}
+
+// sanitizeAuditValue returns a copy of v with SanitizeText applied to every
+// string, at any depth, so the value can be stored in a jsonb column.
+func sanitizeAuditValue(v any) any {
+	switch v := v.(type) {
+	case string:
+		return transform.SanitizeText(v)
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, item := range v {
+			out[transform.SanitizeText(k)] = sanitizeAuditValue(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = sanitizeAuditValue(item)
+		}
+		return out
+	default:
+		return v
+	}
 }

@@ -126,7 +126,7 @@ func TestSerpAPISearchUsesConfiguredEngineAndLocation(t *testing.T) {
 					}
 				}
 				body := `{"organic_results":[{"title":"One","link":"https://one.test","snippet":"First"},{"title":"Two","link":"https://two.test","snippet":"Second"}]}`
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+				return stubResponse(http.StatusOK, body), nil
 			})
 			provider := serpapiSearch{keys: NewAPIKeyPool([]string{"secret"}), engine: testCase.engine, transport: transport}
 			results, err := provider.Search(context.Background(), "golang", 1)
@@ -137,6 +137,39 @@ func TestSerpAPISearchUsesConfiguredEngineAndLocation(t *testing.T) {
 				t.Fatalf("unexpected SerpApi results: %+v", results)
 			}
 		})
+	}
+}
+
+// SerpApi's "no matches" error is an empty outcome, not a reason to rotate keys.
+func TestSerpAPISearchTreatsNoResultsAsEmpty(t *testing.T) {
+	requests := 0
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		requests++
+		body := `{"error":"Google Light hasn't returned any results for this query."}`
+		return stubResponse(http.StatusOK, body), nil
+	})
+	provider := serpapiSearch{keys: NewAPIKeyPool([]string{"first", "second"}), transport: transport}
+	results, err := provider.Search(context.Background(), "nothing-matches", 5)
+	if err != nil {
+		t.Fatalf("no-results error surfaced as failure: %v", err)
+	}
+	if len(results) != 0 {
+		t.Fatalf("expected no results, got %+v", results)
+	}
+	if requests != 1 {
+		t.Fatalf("requests = %d, want 1 (no key rotation on empty results)", requests)
+	}
+}
+
+// A genuine SerpApi error must still surface and keep rotating keys.
+func TestSerpAPISearchStillFailsOnRealErrors(t *testing.T) {
+	transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		body := `{"error":"Invalid API key"}`
+		return stubResponse(http.StatusOK, body), nil
+	})
+	provider := serpapiSearch{keys: NewAPIKeyPool([]string{"secret"}), transport: transport}
+	if _, err := provider.Search(context.Background(), "golang", 5); err == nil || !strings.Contains(err.Error(), "Invalid API key") {
+		t.Fatalf("expected the real error to surface, got %v", err)
 	}
 }
 
@@ -473,12 +506,53 @@ func TestWebSearchReturnsErrorWhenAllProvidersFail(t *testing.T) {
 		notifier: notifier,
 	}
 	result := tool.Execute(context.Background(), map[string]any{"query": "q"})
-	if !result.IsError || !strings.Contains(result.ForLLM, "failed: blocked") || !strings.Contains(result.ForLLM, "empty: no results") {
+	if !result.IsError || !strings.Contains(result.ForLLM, "failed: blocked") {
 		t.Fatalf("unexpected result: %+v", result)
 	}
+	// An empty provider is not a failure: only the blocked one is reported.
 	warnings := notifier.Recent()
-	if len(warnings) != 3 || warnings[2].Level != "ERROR" || !strings.Contains(warnings[2].Message, "web_search: all providers failed") {
+	if len(warnings) != 2 || warnings[1].Level != "ERROR" || !strings.Contains(warnings[1].Message, "web_search: no results from empty; failed: failed: blocked") {
 		t.Fatalf("unexpected warnings: %+v", warnings)
+	}
+}
+
+// A query with no matches anywhere is a normal outcome, not an infrastructure
+// failure: it must not raise provider-failure warnings or an ERROR.
+func TestWebSearchAllProvidersEmptyReturnsNoResults(t *testing.T) {
+	notifier := notify.New("")
+	tool := &WebSearchTool{
+		fixed:    []Provider{&stubProvider{name: "first"}, &stubProvider{name: "second"}},
+		random:   &stubRandom{},
+		notifier: notifier,
+	}
+	result := tool.Execute(context.Background(), map[string]any{"query": "nothing-matches"})
+	if result.IsError {
+		t.Fatalf("empty search reported as an error: %+v", result)
+	}
+	if !strings.Contains(result.ForLLM, "no results") {
+		t.Fatalf("expected an explicit no-results outcome, got %q", result.ForLLM)
+	}
+	if warnings := notifier.Recent(); len(warnings) != 0 {
+		t.Fatalf("empty search raised warnings: %+v", warnings)
+	}
+}
+
+// A provider that answers successfully with nothing must not be reported as a
+// failure when another provider supplies results.
+func TestWebSearchEmptyProviderDoesNotWarn(t *testing.T) {
+	notifier := notify.New("")
+	working := &stubProvider{name: "working", results: []SearchResult{{Title: "Hit", URL: "https://example.test"}}}
+	tool := &WebSearchTool{
+		fixed:    []Provider{&stubProvider{name: "empty"}, working},
+		random:   &stubRandom{},
+		notifier: notifier,
+	}
+	result := tool.Execute(context.Background(), map[string]any{"query": "q"})
+	if result.IsError || !strings.Contains(result.ForLLM, "Hit") {
+		t.Fatalf("expected successful aggregation, got %+v", result)
+	}
+	if warnings := notifier.Recent(); len(warnings) != 0 {
+		t.Fatalf("empty provider raised warnings: %+v", warnings)
 	}
 }
 
@@ -544,5 +618,108 @@ func TestWebSearchDegradesToRawListOnSummarizeError(t *testing.T) {
 	warnings := notifier.Recent()
 	if len(warnings) != 1 || !strings.Contains(warnings[0].Message, `web_search: query "q" failed: summarization failed: summarizer down`) {
 		t.Fatalf("unexpected warnings: %+v", warnings)
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	testCases := []struct {
+		name  string
+		value string
+		want  time.Duration
+	}{
+		{name: "seconds", value: "7", want: 7 * time.Second},
+		{name: "empty", value: "", want: 0},
+		{name: "invalid", value: "soon", want: 0},
+		{name: "non-positive", value: "0", want: 0},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := parseRetryAfter(testCase.value); got != testCase.want {
+				t.Fatalf("parseRetryAfter(%q) = %v, want %v", testCase.value, got, testCase.want)
+			}
+		})
+	}
+	if got := parseRetryAfter(time.Now().Add(30 * time.Second).UTC().Format(http.TimeFormat)); got <= 0 || got > 30*time.Second {
+		t.Fatalf("HTTP-date Retry-After parsed as %v", got)
+	}
+}
+
+func TestProviderCooldownIsBounded(t *testing.T) {
+	if got := providerCooldown(0); got != 30*time.Second {
+		t.Fatalf("fallback cooldown = %v, want 30s", got)
+	}
+	if got := providerCooldown(time.Hour); got != 5*time.Minute {
+		t.Fatalf("capped cooldown = %v, want 5m", got)
+	}
+	if got := providerCooldown(2 * time.Second); got != 2*time.Second {
+		t.Fatalf("explicit cooldown = %v, want 2s", got)
+	}
+}
+
+// useTestQueues replaces the shared provider queues for one test.
+func useTestQueues(t *testing.T) *webProviderQueues {
+	t.Helper()
+	previous := sharedWebProviderQueues
+	sharedWebProviderQueues = newWebProviderQueuesWithInterval(time.Millisecond)
+	t.Cleanup(func() { sharedWebProviderQueues = previous })
+	return sharedWebProviderQueues
+}
+
+// stubResponse builds a provider HTTP response with the given status and body.
+func stubResponse(status int, body string) *http.Response {
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}
+}
+
+// A 429 is account-wide: the provider must stop rotating keys and pause.
+func TestBraveSearchStopsOnRateLimit(t *testing.T) {
+	queues := useTestQueues(t)
+	requests := 0
+	transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		requests++
+		response := stubResponse(http.StatusTooManyRequests, "")
+		response.Header.Set("Retry-After", "60")
+		return response, nil
+	})
+	provider := braveSearch{client: &http.Client{Transport: transport}, keys: NewAPIKeyPool([]string{"first", "second"})}
+	_, err := provider.Search(context.Background(), "q", 5)
+	var statusErr *httpStatusError
+	if !errors.As(err, &statusErr) || !statusErr.rateLimited() {
+		t.Fatalf("error = %v, want a rate-limit httpStatusError", err)
+	}
+	if !strings.Contains(err.Error(), "retry after 1m0s") {
+		t.Fatalf("error lost the Retry-After hint: %v", err)
+	}
+	if requests != 1 {
+		t.Fatalf("requests = %d, want 1 (no key rotation on 429)", requests)
+	}
+	paused := time.Until(time.Unix(0, queues.queueFor("brave").pausedUntil.Load()))
+	if paused < 55*time.Second || paused > 60*time.Second {
+		t.Fatalf("provider paused for %v, want the 60s Retry-After", paused)
+	}
+}
+
+// A non-rate-limit failure is per-key, so rotation stays enabled.
+func TestBraveSearchRotatesKeysOnOtherErrors(t *testing.T) {
+	requests := 0
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		requests++
+		if request.Header.Get("X-Subscription-Token") == "second" {
+			body := `{"web":{"results":[{"title":"Hit","url":"https://example.test"}]}}`
+			return stubResponse(http.StatusOK, body), nil
+		}
+		body := `{"error":"bad key"}`
+		return stubResponse(http.StatusUnauthorized, body), nil
+	})
+	useTestQueues(t)
+	provider := braveSearch{client: &http.Client{Transport: transport}, keys: NewAPIKeyPool([]string{"first", "second"})}
+	results, err := provider.Search(context.Background(), "q", 5)
+	if err != nil {
+		t.Fatalf("expected the second key to succeed: %v", err)
+	}
+	if len(results) != 1 || results[0].URL != "https://example.test" {
+		t.Fatalf("unexpected results: %+v", results)
+	}
+	if requests != 2 {
+		t.Fatalf("requests = %d, want 2", requests)
 	}
 }

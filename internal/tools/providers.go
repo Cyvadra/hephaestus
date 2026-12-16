@@ -3,10 +3,12 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -47,21 +49,14 @@ func (p braveSearch) Search(ctx context.Context, query string, count int) ([]Sea
 	if p.keys.Len() == 0 {
 		return nil, fmt.Errorf("Brave API key is not configured")
 	}
-	var lastErr error
-	for range p.keys.Len() {
-		key, _ := p.keys.Next()
+	return rotateKeys(ctx, p.Name(), p.keys, func(key string) ([]SearchResult, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.search.brave.com/res/v1/web/search?q="+url.QueryEscape(query)+fmt.Sprintf("&count=%d", count), nil)
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("X-Subscription-Token", key)
-		results, err := decodeSearch(p.client, req, "web.results", count)
-		if err == nil {
-			return results, nil
-		}
-		lastErr = err
-	}
-	return nil, lastErr
+		return decodeSearch(p.client, req, "web.results", count)
+	})
 }
 
 type tavilySearch struct {
@@ -75,22 +70,15 @@ func (p tavilySearch) Search(ctx context.Context, query string, count int) ([]Se
 	if p.keys.Len() == 0 {
 		return nil, fmt.Errorf("Tavily API key is not configured")
 	}
-	var lastErr error
-	for range p.keys.Len() {
-		key, _ := p.keys.Next()
+	return rotateKeys(ctx, p.Name(), p.keys, func(key string) ([]SearchResult, error) {
 		payload, _ := json.Marshal(map[string]any{"api_key": key, "query": query, "max_results": count})
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.tavily.com/search", strings.NewReader(string(payload)))
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
-		results, err := decodeSearch(p.client, req, "results", count)
-		if err == nil {
-			return results, nil
-		}
-		lastErr = err
-	}
-	return nil, lastErr
+		return decodeSearch(p.client, req, "results", count)
+	})
 }
 
 type serpapiSearch struct {
@@ -114,9 +102,7 @@ func (p serpapiSearch) Search(ctx context.Context, query string, count int) ([]S
 		transport = http.DefaultTransport
 	}
 
-	var lastErr error
-	for range p.keys.Len() {
-		key, _ := p.keys.Next()
+	return rotateKeys(ctx, p.Name(), p.keys, func(key string) ([]SearchResult, error) {
 		setting := serpapi.NewSerpApiClientSetting(key)
 		setting.Engine = engine
 		setting.Timeout = 15 * time.Second
@@ -124,8 +110,48 @@ func (p serpapiSearch) Search(ctx context.Context, query string, count int) ([]S
 		client.HttpSearch.Transport = contextRoundTripper{ctx: ctx, next: transport}
 
 		response, err := client.Search(serpapiParameters(engine, query))
+		if err != nil {
+			// The SDK turns SerpApi's "no matches" answer, e.g. "Google Light
+			// hasn't returned any results for this query.", into an error.
+			if strings.HasSuffix(strings.TrimSuffix(err.Error(), "."), " hasn't returned any results for this query") {
+				return nil, nil
+			}
+			// Turn the SDK's status error into ours so rotateKeys sees a 429.
+			// It carries no headers, so the fallback cooldown applies.
+			var sdkErr *serpapi.HTTPError
+			if errors.As(err, &sdkErr) {
+				return nil, &httpStatusError{status: sdkErr.StatusCode}
+			}
+			return nil, err
+		}
+		return searchResults(response, "organic_results", count), nil
+	})
+}
+
+// rotateKeys calls try with each key until one succeeds. The aggregator paced
+// the first attempt; every later one is paced here so rotation cannot bypass
+// the provider's rate limit. A 429 applies to the whole account, so it pauses
+// the provider and ends rotation instead of trying the next key. The start
+// index is taken once, so concurrent searches advancing the shared counter
+// cannot make one call retry a key it already tried.
+func rotateKeys(ctx context.Context, provider string, keys *APIKeyPool, try func(key string) ([]SearchResult, error)) ([]SearchResult, error) {
+	var lastErr error
+	start := keys.current.Add(1) - 1
+	for attempt := range keys.Len() {
+		if attempt > 0 {
+			if err := sharedWebProviderQueues.wait(ctx, provider); err != nil {
+				return nil, err
+			}
+		}
+		key := keys.keys[(start+uint32(attempt))%uint32(len(keys.keys))]
+		results, err := try(key)
 		if err == nil {
-			return searchResults(response, "organic_results", count), nil
+			return results, nil
+		}
+		var statusErr *httpStatusError
+		if errors.As(err, &statusErr) && statusErr.rateLimited() {
+			sharedWebProviderQueues.cooldown(provider, providerCooldown(statusErr.retryAfter))
+			return nil, err
 		}
 		lastErr = err
 	}
@@ -185,7 +211,10 @@ func decodeSearch(client *http.Client, request *http.Request, path string, count
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("server returned HTTP %d", response.StatusCode)
+		return nil, &httpStatusError{
+			status:     response.StatusCode,
+			retryAfter: parseRetryAfter(response.Header.Get("Retry-After")),
+		}
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, 2*1024*1024))
 	if err != nil {
@@ -196,6 +225,62 @@ func decodeSearch(client *http.Client, request *http.Request, path string, count
 		return nil, fmt.Errorf("invalid JSON response: %w", err)
 	}
 	return searchResults(value, path, count), nil
+}
+
+// httpStatusError carries the status of a failed provider response. Callers
+// use it to tell a rate limit from an outage instead of matching message text.
+type httpStatusError struct {
+	status     int
+	retryAfter time.Duration
+}
+
+func (e *httpStatusError) Error() string {
+	if e.retryAfter > 0 {
+		return fmt.Sprintf("server returned HTTP %d (retry after %s)", e.status, e.retryAfter)
+	}
+	return fmt.Sprintf("server returned HTTP %d", e.status)
+}
+
+func (e *httpStatusError) rateLimited() bool {
+	return e.status == http.StatusTooManyRequests
+}
+
+// parseRetryAfter accepts both forms the HTTP spec allows: delay seconds and
+// an HTTP-date. A missing, invalid or past value yields zero or less, which
+// providerCooldown replaces with its fallback.
+func parseRetryAfter(value string) time.Duration {
+	value = strings.TrimSpace(value)
+	seconds, err := strconv.ParseInt(value, 10, 64)
+	if err == nil || errors.Is(err, strconv.ErrRange) {
+		// Clamp before multiplying: a huge value would overflow Duration
+		// and wrap to a tiny pause. providerCooldown caps it further.
+		const maxSeconds = 24 * 60 * 60
+		if seconds > maxSeconds || (err != nil && !strings.HasPrefix(value, "-")) {
+			seconds = maxSeconds
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		return time.Until(at)
+	}
+	return 0
+}
+
+// providerCooldown converts a rate-limit response into the pause applied to
+// the provider's queue. Without a usable Retry-After it falls back to a fixed
+// pause; both are capped so a hostile or broken value cannot stall search.
+func providerCooldown(retryAfter time.Duration) time.Duration {
+	const (
+		fallback = 30 * time.Second
+		max      = 5 * time.Minute
+	)
+	if retryAfter <= 0 {
+		retryAfter = fallback
+	}
+	if retryAfter > max {
+		retryAfter = max
+	}
+	return retryAfter
 }
 
 func searchResults(value any, path string, count int) []SearchResult {
