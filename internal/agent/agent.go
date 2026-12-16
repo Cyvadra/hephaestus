@@ -351,10 +351,17 @@ func (r *Runner) runToolCalls(ctx context.Context, req Request, callIndex int, a
 		running++
 		go func(idx int, tc ds4.ToolCall) {
 			streamedBytes := 0
+			// pending holds a rune split across chunks until the next chunk
+			// completes it, since each chunk is sanitized on its own.
+			pending := ""
 			result := r.executeTool(toolCtx, req, allowedTools, tc, turn.History, func(chunk string) {
 				if req.OnDelta != nil && !calls[idx].detached.Load() {
 					remaining := transform.MaxToolExchangeBytes - 1 - len(tc.Function.Arguments) - streamedBytes
 					if remaining <= 0 {
+						return
+					}
+					chunk, pending = transform.SplitIncompleteUTF8(pending + chunk)
+					if chunk == "" {
 						return
 					}
 					chunk = transform.LimitToolExchangeContent(tc.Function.Arguments, chunk)

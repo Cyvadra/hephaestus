@@ -260,11 +260,12 @@ func (t *WebSearchTool) search(ctx context.Context, query string) ([]string, []S
 				responses[index] = providerResponse{name: provider.Name(), err: errProviderCoolingDown}
 				return
 			}
-			if err := sharedWebProviderQueues.wait(ctx, provider.Name()); err != nil {
+			if err := sharedWebProviderQueues.waitUnlessCoolingDown(ctx, provider.Name()); err != nil {
 				responses[index] = providerResponse{name: provider.Name(), err: err}
 				return
 			}
 			results, err := provider.Search(ctx, query, providerResultLimit)
+			pauseIfRateLimited(provider.Name(), err)
 			responses[index] = providerResponse{name: provider.Name(), results: results, err: err}
 		}()
 	}
@@ -280,7 +281,11 @@ func (t *WebSearchTool) search(ctx context.Context, query string) ([]string, []S
 	var empty []string
 	for _, response := range responses {
 		if response.err != nil {
-			t.warnProviderFailure(query, response.name, response.err.Error())
+			// The 429 that started a cooldown was already reported; skips
+			// during it send no request, so they are not new failures.
+			if !errors.Is(response.err, errProviderCoolingDown) {
+				t.warnProviderFailure(query, response.name, response.err.Error())
+			}
 			failures = append(failures, fmt.Sprintf("%s: %v", response.name, response.err))
 			continue
 		}

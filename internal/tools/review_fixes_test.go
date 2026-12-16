@@ -3,11 +3,12 @@ package tools
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
-	serpapi "github.com/serpapi/serpapi-golang"
+	"github.com/Cyvadra/hephaestus/internal/notify"
 )
 
 // A provider in a rate-limit cooldown is skipped, not waited on, so it
@@ -40,22 +41,87 @@ func TestWebSearchErrorDistinguishesEmptyFromFailed(t *testing.T) {
 	}
 }
 
-// A SerpApi 429 must start a cooldown and stop rotation.
-func TestRotateKeysTreatsSerpApi429AsRateLimit(t *testing.T) {
-	keys := NewAPIKeyPool([]string{"a", "b"})
-	provider := "review-serpapi"
-	calls := 0
-	_, err := rotateKeys(context.Background(), provider, keys, func(string) ([]SearchResult, error) {
-		calls++
-		var sdkErr *serpapi.HTTPError = &serpapi.HTTPError{StatusCode: 429}
-		var converted error = sdkErr
-		if errors.As(converted, &sdkErr) {
-			converted = &httpStatusError{status: sdkErr.StatusCode}
-		}
-		return nil, converted
+// A SerpApi 429, which the SDK reports as its own error type, must end key
+// rotation after one request and start a cooldown.
+func TestSerpAPISearchTreats429AsRateLimit(t *testing.T) {
+	queues := useTestQueues(t)
+	requests := 0
+	transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		requests++
+		return stubResponse(http.StatusTooManyRequests, `{"error":"rate limited"}`), nil
 	})
-	if err == nil || calls != 1 || !sharedWebProviderQueues.coolingDown(provider) {
-		t.Fatalf("err=%v calls=%d cooling=%v", err, calls, sharedWebProviderQueues.coolingDown(provider))
+	provider := serpapiSearch{keys: NewAPIKeyPool([]string{"a", "b"}), transport: transport}
+	_, err := provider.Search(context.Background(), "q", 5)
+	var statusErr *httpStatusError
+	if !errors.As(err, &statusErr) || !statusErr.rateLimited() {
+		t.Fatalf("error = %v, want a rate-limit httpStatusError", err)
+	}
+	if requests != 1 || !queues.coolingDown("serpapi") {
+		t.Fatalf("requests=%d cooling=%v, want 1 and true", requests, queues.coolingDown("serpapi"))
+	}
+}
+
+// A cooldown that starts while a search waits for its pacing slot must end
+// the wait at once rather than hold it for the whole pause.
+func TestWaitUnlessCoolingDownStopsWhenCooldownStartsWhileQueued(t *testing.T) {
+	queues := newWebProviderQueuesWithInterval(100 * time.Millisecond)
+	ctx := context.Background()
+	if err := queues.wait(ctx, "brave"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- queues.waitUnlessCoolingDown(ctx, "brave") }()
+	time.Sleep(20 * time.Millisecond) // the second request is now pacing
+	queues.cooldown("brave", time.Minute)
+	select {
+	case err := <-done:
+		if !errors.Is(err, errProviderCoolingDown) {
+			t.Fatalf("err = %v, want errProviderCoolingDown", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("queued request was held for the cooldown")
+	}
+}
+
+// Skipping a provider during its cooldown sends no request, so it must not
+// raise a failure warning on every search.
+func TestWebSearchCooldownSkipDoesNotWarn(t *testing.T) {
+	queues := useTestQueues(t)
+	queues.cooldown("review-cooling", time.Minute)
+	notifier := notify.New("")
+	tool := &WebSearchTool{
+		fixed: []Provider{
+			&stubProvider{name: "review-cooling"},
+			&stubProvider{name: "review-working", results: []SearchResult{{Title: "Hit", URL: "https://example.test"}}},
+		},
+		random:   &stubRandom{},
+		notifier: notifier,
+	}
+	if result := tool.Execute(context.Background(), map[string]any{"query": "q"}); result.IsError {
+		t.Fatalf("search failed: %+v", result)
+	}
+	if warnings := notifier.Recent(); len(warnings) != 0 {
+		t.Fatalf("cooldown skip raised warnings: %+v", warnings)
+	}
+}
+
+// SearXNG has no keys to rotate, but its 429 must still pause it.
+func TestWebSearchPausesRateLimitedSearXNG(t *testing.T) {
+	queues := useTestQueues(t)
+	transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		response := stubResponse(http.StatusTooManyRequests, "")
+		response.Header.Set("Retry-After", "120")
+		return response, nil
+	})
+	searxng := searxngSearch{client: &http.Client{Transport: transport}, baseURL: "https://searx.test"}
+	working := &stubProvider{name: "review-working", results: []SearchResult{{Title: "Hit", URL: "https://example.test"}}}
+	tool := &WebSearchTool{fixed: []Provider{searxng, working}, random: &stubRandom{}}
+	if _, _, err := tool.search(context.Background(), "q"); err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	paused := time.Until(time.Unix(0, queues.queueFor("searxng").pausedUntil.Load()))
+	if paused < 115*time.Second || paused > 120*time.Second {
+		t.Fatalf("searxng paused for %v, want the 120s Retry-After", paused)
 	}
 }
 

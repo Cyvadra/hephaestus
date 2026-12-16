@@ -22,6 +22,9 @@ type webProviderQueue struct {
 type webProviderRequest struct {
 	ctx   context.Context
 	ready chan error
+	// skipCooldown fails the request with errProviderCoolingDown instead of
+	// holding it while the provider is paused.
+	skipCooldown bool
 }
 
 type webProviderQueues struct {
@@ -42,10 +45,23 @@ func newWebProviderQueuesWithInterval(interval time.Duration) *webProviderQueues
 	return &webProviderQueues{queues: make(map[string]*webProviderQueue), interval: interval}
 }
 
+// wait blocks until provider's next pacing slot, sitting out any cooldown.
 func (q *webProviderQueues) wait(ctx context.Context, provider string) error {
+	return q.enqueue(ctx, provider, false)
+}
+
+// waitUnlessCoolingDown is wait for callers that would rather skip the
+// provider than sit out a pause: it returns errProviderCoolingDown if a
+// cooldown is active when the request reaches the head of the queue, or
+// begins while it waits for its pacing slot.
+func (q *webProviderQueues) waitUnlessCoolingDown(ctx context.Context, provider string) error {
+	return q.enqueue(ctx, provider, true)
+}
+
+func (q *webProviderQueues) enqueue(ctx context.Context, provider string, skipCooldown bool) error {
 	queue := q.queueFor(provider)
 
-	request := webProviderRequest{ctx: ctx, ready: make(chan error, 1)}
+	request := webProviderRequest{ctx: ctx, ready: make(chan error, 1), skipCooldown: skipCooldown}
 	select {
 	case queue.requests <- request:
 	case <-ctx.Done():
@@ -98,7 +114,7 @@ func (q *webProviderQueues) queueFor(provider string) *webProviderQueue {
 func (q *webProviderQueue) run(interval time.Duration) {
 	var next time.Time
 	for request := range q.requests {
-		if err := q.waitForRelease(request.ctx, next); err != nil {
+		if err := q.waitForRelease(request.ctx, next, request.skipCooldown); err != nil {
 			request.ready <- err
 			continue
 		}
@@ -109,14 +125,19 @@ func (q *webProviderQueue) run(interval time.Duration) {
 
 // waitForRelease blocks until both the pacing slot and any cooldown have
 // passed. It re-checks after each sleep because a cooldown can arrive while
-// it waits.
-func (q *webProviderQueue) waitForRelease(ctx context.Context, next time.Time) error {
+// it waits. With skipCooldown, an active cooldown ends the wait with
+// errProviderCoolingDown instead.
+func (q *webProviderQueue) waitForRelease(ctx context.Context, next time.Time, skipCooldown bool) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		release := next
-		if paused := time.Unix(0, q.pausedUntil.Load()); paused.After(release) {
+		paused := time.Unix(0, q.pausedUntil.Load())
+		if skipCooldown && time.Now().Before(paused) {
+			return errProviderCoolingDown
+		}
+		if paused.After(release) {
 			release = paused
 		}
 		delay := time.Until(release)

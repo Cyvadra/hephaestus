@@ -34,6 +34,24 @@ func SanitizeText(text string) string {
 	return strings.ToValidUTF8(strings.ReplaceAll(text, "\x00", ""), "\uFFFD")
 }
 
+// SplitIncompleteUTF8 splits text into a part that does not end inside a
+// multi-byte rune and the incomplete rune it ended with, if any, so that a
+// stream cut at arbitrary bytes can carry that rune into its next chunk
+// instead of sanitizing each half into U+FFFD.
+func SplitIncompleteUTF8(text string) (complete, incomplete string) {
+	for back := 1; back < utf8.UTFMax && back <= len(text); back++ {
+		start := len(text) - back
+		if !utf8.RuneStart(text[start]) {
+			continue
+		}
+		if utf8.FullRuneInString(text[start:]) {
+			return text, ""
+		}
+		return text[:start], text[start:]
+	}
+	return text, ""
+}
+
 // LimitToolExchangeContent sanitizes content and bounds it so arguments plus
 // the returned text remain strictly below MaxToolExchangeBytes.
 func LimitToolExchangeContent(arguments, content string) string {

@@ -128,10 +128,22 @@ func (p serpapiSearch) Search(ctx context.Context, query string, count int) ([]S
 	})
 }
 
+// pauseIfRateLimited starts a cooldown for provider when err is a rate-limit
+// response, honouring its Retry-After. It covers every provider, keyed or
+// not, since the aggregator calls it on each Search result.
+func pauseIfRateLimited(provider string, err error) {
+	var statusErr *httpStatusError
+	if errors.As(err, &statusErr) && statusErr.rateLimited() {
+		sharedWebProviderQueues.cooldown(provider, providerCooldown(statusErr.retryAfter))
+	}
+}
+
 // rotateKeys calls try with each key until one succeeds. The aggregator paced
 // the first attempt; every later one is paced here so rotation cannot bypass
-// the provider's rate limit. A 429 applies to the whole account, so it pauses
-// the provider and ends rotation instead of trying the next key. The start
+// the provider's rate limit, and is skipped if the provider is cooling down.
+// A 429 applies to the whole account, so it ends rotation instead of trying
+// the next key and starts a cooldown: here, so that it is in place before
+// rotateKeys returns, as well as in the aggregator. The start
 // index is taken once, so concurrent searches advancing the shared counter
 // cannot make one call retry a key it already tried.
 func rotateKeys(ctx context.Context, provider string, keys *APIKeyPool, try func(key string) ([]SearchResult, error)) ([]SearchResult, error) {
@@ -139,7 +151,7 @@ func rotateKeys(ctx context.Context, provider string, keys *APIKeyPool, try func
 	start := keys.current.Add(1) - 1
 	for attempt := range keys.Len() {
 		if attempt > 0 {
-			if err := sharedWebProviderQueues.wait(ctx, provider); err != nil {
+			if err := sharedWebProviderQueues.waitUnlessCoolingDown(ctx, provider); err != nil {
 				return nil, err
 			}
 		}
@@ -150,7 +162,7 @@ func rotateKeys(ctx context.Context, provider string, keys *APIKeyPool, try func
 		}
 		var statusErr *httpStatusError
 		if errors.As(err, &statusErr) && statusErr.rateLimited() {
-			sharedWebProviderQueues.cooldown(provider, providerCooldown(statusErr.retryAfter))
+			pauseIfRateLimited(provider, err)
 			return nil, err
 		}
 		lastErr = err

@@ -430,3 +430,21 @@ func TestSummarizeSearchResults(t *testing.T) {
 		t.Fatalf("SummarizeSearchResults() = %q", got)
 	}
 }
+
+func TestSplitIncompleteUTF8(t *testing.T) {
+	han := "好" // three bytes
+	for _, tc := range []struct{ in, complete, incomplete string }{
+		{"", "", ""},
+		{"abc", "abc", ""},
+		{"a" + han, "a" + han, ""},
+		{"a" + han[:1], "a", han[:1]},
+		{"a" + han[:2], "a", han[:2]},
+		{"a\xff", "a\xff", ""},         // invalid, not incomplete: left to sanitizing
+		{"a\x80\x80", "a\x80\x80", ""}, // stray continuation bytes
+	} {
+		complete, incomplete := SplitIncompleteUTF8(tc.in)
+		if complete != tc.complete || incomplete != tc.incomplete {
+			t.Errorf("SplitIncompleteUTF8(%q) = %q, %q; want %q, %q", tc.in, complete, incomplete, tc.complete, tc.incomplete)
+		}
+	}
+}
