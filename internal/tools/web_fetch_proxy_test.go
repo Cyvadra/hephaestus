@@ -26,7 +26,7 @@ func TestResolvePublicIPsRejectsPrivateDNSResult(t *testing.T) {
 
 func TestBrowserProxyRejectsPrivateConnectTarget(t *testing.T) {
 	proxy := &browserProxy{resolver: staticResolver{"private.test": {netip.MustParseAddr("10.0.0.1")}}}
-	if _, err := proxy.dialPublicHost(context.Background(), "tcp", "private.test", "443"); err == nil {
+	if _, err := proxy.dialPublicHost(context.Background(), "https", "private.test", "443"); err == nil {
 		t.Fatal("expected private CONNECT target rejection")
 	}
 }
@@ -70,5 +70,52 @@ func TestBrowserProxyRejectsPrivateCONNECTRequest(t *testing.T) {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403", response.StatusCode)
+	}
+}
+
+func TestBrowserProxyTunnelsThroughUpstreamProxyToValidatedIP(t *testing.T) {
+	upstream, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upstream.Close()
+	connectTarget := make(chan string, 1)
+	go func() {
+		client, err := upstream.Accept()
+		if err != nil {
+			return
+		}
+		defer client.Close()
+		request, err := http.ReadRequest(bufio.NewReader(client))
+		if err != nil {
+			return
+		}
+		connectTarget <- request.Method + " " + request.Host
+		_, _ = client.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\nok"))
+	}()
+
+	var askedScheme, askedHost string
+	proxy := &browserProxy{
+		resolver: staticResolver{"site.test": {netip.MustParseAddr("203.0.113.7")}},
+		dialer:   &net.Dialer{},
+		proxyFor: func(scheme, host string) (*url.URL, error) {
+			askedScheme, askedHost = scheme, host
+			return &url.URL{Scheme: "http", Host: upstream.Addr().String()}, nil
+		},
+	}
+	connection, err := proxy.dialPublicHost(context.Background(), "https", "site.test", "443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	buffer := make([]byte, 2)
+	if _, err := connection.Read(buffer); err != nil || string(buffer) != "ok" {
+		t.Fatalf("read = %q, %v", buffer, err)
+	}
+	if got := <-connectTarget; got != "CONNECT 203.0.113.7:443" {
+		t.Fatalf("upstream request = %q", got)
+	}
+	if askedScheme != "https" || askedHost != "site.test:443" {
+		t.Fatalf("proxy lookup = %s %s", askedScheme, askedHost)
 	}
 }

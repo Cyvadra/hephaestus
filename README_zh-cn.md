@@ -283,7 +283,7 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 | `HEPHAESTUS_ENV_TIMEZONE` | 必需 | IANA 时区，用于时间、农历与四柱计算。 |
 | `HEPHAESTUS_WEATHER_PROVIDERS` | `open_meteo,wttr,met_no` | 首轮环境上下文使用的天气服务回退顺序。 |
 | `HEPHAESTUS_FIXED_PLUGINS` | `environment,session_summary` | 每个 Session 固定启用、不可停用的 Plugin。 |
-| `HEPHAESTUS_PROXY_URL` | 无 | 仅供 `make deploy`：为 PM2 进程注入出站代理；留空则不注入。 |
+| `HEPHAESTUS_PROXY_URL` | 无 | 仅供 `make deploy`：为 PM2 进程注入出站代理；留空则不注入。除 DeepSeek 官方 API（`api.deepseek.com`）与 Channel（QQ 机器人 API 及网关、通知 webhook）始终直连外，所有出站请求都走该代理。本地浏览器抓取对每个页面（包括 `http://`）都以 `CONNECT` 连接解析出的 IP，因此 HTTP 代理须允许 `CONNECT` 到 80 端口（Squid 默认的 `deny CONNECT !SSL_ports` 会拒绝），且按域名的代理规则对其不生效；SOCKS5 代理没有端口限制。 |
 | `HEPHAESTUS_NO_PROXY` | `127.0.0.1,localhost` | 仅供 `make deploy`：代理排除列表。 |
 | `HEPHAESTUS_DRAIN_TIMEOUT_SECONDS` | `1800` | 部署后被替换的 API 进程继续完成运行中会话的最长时间，超时后中断剩余任务。 |
 | `HEPHAESTUS_INSTANCE_SLOT` | 无 | 进程管理器槽位的固定名称（由 `ecosystem.config.cjs` 设置）。在同一槽位重启的进程会替换崩溃前任的注册，使前任的运行立即被标记为已中断。 |

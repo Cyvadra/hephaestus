@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/Cyvadra/hephaestus/internal/netproxy"
 )
 
 const (
@@ -48,7 +50,8 @@ type Notifier struct {
 func New(webhookURL string) *Notifier {
 	n := &Notifier{
 		webhookURL: webhookURL,
-		httpClient: &http.Client{Timeout: 10 * time.Second},
+		// Channels connect directly, bypassing any outbound proxy.
+		httpClient: &http.Client{Timeout: 10 * time.Second, Transport: netproxy.DirectTransport()},
 	}
 	if webhookURL != "" {
 		ctx, cancel := context.WithCancel(context.Background())

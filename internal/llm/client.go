@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/Cyvadra/ds4"
 	"github.com/Cyvadra/hephaestus/internal/media"
+	"github.com/Cyvadra/hephaestus/internal/netproxy"
 	"github.com/Cyvadra/hephaestus/internal/registry"
 	"github.com/Cyvadra/hephaestus/internal/store"
 	"github.com/Cyvadra/hephaestus/internal/toolkit"
@@ -81,8 +84,22 @@ var (
 // probes Anthropic and Responses endpoints on first use; these callers (and
 // their configured endpoints) speak the protocols they were set up for, so
 // probing would add failing requests and delay.
+//
+// Every backend shares one HTTP client, whose proxy policy (netproxy.Func)
+// reaches DeepSeek's official API directly and sends the local and Anthropic
+// backends through the environment's proxy. Its other settings mirror ds4's
+// default transport.
 func newDS4Client(apiKey string) *ds4.Client {
 	return ds4.New(apiKey).
+		WithHTTPClient(&http.Client{Transport: &http.Transport{
+			Proxy: netproxy.Func,
+			DialContext: (&net.Dialer{
+				Timeout:   30 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 120 * time.Second,
+		}}).
 		WithOfficialProtocol(ds4.ProtocolChat).
 		WithLocalProtocol(ds4.ProtocolChat).
 		WithAnthropicProtocol(ds4.ProtocolAnthropic)

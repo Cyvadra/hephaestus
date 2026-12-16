@@ -296,7 +296,7 @@ The backend reads its configuration from the environment. When a `.env` file exi
 | `HEPHAESTUS_ENV_TIMEZONE` | required | IANA timezone, used for time, lunar calendar, and Four Pillars calculations. |
 | `HEPHAESTUS_WEATHER_PROVIDERS` | `open_meteo,wttr,met_no` | Fallback order of weather services for first-turn environment context. |
 | `HEPHAESTUS_FIXED_PLUGINS` | `environment,session_summary` | Plugins always enabled on every Session. |
-| `HEPHAESTUS_PROXY_URL` | none | Used only by `make deploy`: outbound proxy injected into the PM2 processes; nothing is injected when empty. |
+| `HEPHAESTUS_PROXY_URL` | none | Used only by `make deploy`: outbound proxy injected into the PM2 processes; nothing is injected when empty. Every outbound request uses it except DeepSeek's official API (`api.deepseek.com`) and the channels (QQ bot API and gateway, the notification webhook), which always connect directly. The local browser fetch tunnels every page, `http://` included, with `CONNECT` to the resolved IP, so an HTTP proxy must allow `CONNECT` to port 80 (Squid's default `deny CONNECT !SSL_ports` refuses it) and domain-based proxy rules do not apply to it; a SOCKS5 proxy has no such port limit. |
 | `HEPHAESTUS_NO_PROXY` | `127.0.0.1,localhost` | Used only by `make deploy`: proxy exclusion list. |
 | `HEPHAESTUS_DRAIN_TIMEOUT_SECONDS` | `1800` | How long a replaced API process keeps finishing its running sessions after a deploy before interrupting the rest. |
 | `HEPHAESTUS_INSTANCE_SLOT` | none | Fixed name for the process supervisor slot (set by `ecosystem.config.cjs`). A process restarted in the same slot replaces its crashed predecessor's registration, so that predecessor's runs are marked interrupted at once. |

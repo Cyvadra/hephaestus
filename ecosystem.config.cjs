@@ -5,7 +5,10 @@ const root = __dirname
 // Optional outbound proxy for the API process. Model providers and web tools
 // are the only components that make outbound requests; set HEPHAESTUS_PROXY_URL
 // before running `make deploy` when this host needs one. Nothing is injected
-// when it is unset, so the processes inherit the environment as-is.
+// when it is unset, so the processes inherit the environment as-is. The API
+// process always reaches DeepSeek's official API (api.deepseek.com) and the
+// channels (QQ bot API, notification webhook) directly, whatever these
+// variables say (see internal/netproxy).
 //
 // Do not rely on the PM2 daemon's inherited environment: the daemon can outlive
 // several config generations, so each app declares its own environment below.

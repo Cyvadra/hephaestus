@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Cyvadra/hephaestus/internal/command"
+	"github.com/Cyvadra/hephaestus/internal/netproxy"
 	"github.com/Cyvadra/hephaestus/pkg/channels"
 	"github.com/ProgramCX/GoQQBot/pkg/api"
 	"github.com/ProgramCX/GoQQBot/pkg/api/c2c"
@@ -90,7 +91,9 @@ func New(config Config) (*Channel, error) {
 	}
 	channel := &Channel{
 		config: config, client: api.NewClient(config.AppID, config.AppSecret),
-		http: &http.Client{Timeout: 30 * time.Second}, retries: defaultRetryCount, delay: defaultRetryDelay, seen: make(map[string]time.Time),
+		// Channels connect directly; the SDK's own requests go to hosts that
+		// netproxy keeps direct.
+		http: &http.Client{Timeout: 30 * time.Second, Transport: netproxy.DirectTransport()}, retries: defaultRetryCount, delay: defaultRetryDelay, seen: make(map[string]time.Time),
 	}
 	created, err := goqqrobot.Init(config.AppID, config.AppSecret, channel.receive)
 	if err != nil {

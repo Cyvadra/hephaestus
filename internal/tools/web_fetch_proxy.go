@@ -7,9 +7,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Cyvadra/hephaestus/internal/netproxy"
 )
 
 type browserProxy struct {
@@ -17,6 +20,8 @@ type browserProxy struct {
 	server   *http.Server
 	resolver netIPResolver
 	dialer   *net.Dialer
+	// proxyFor picks the upstream proxy for a target, nil meaning direct.
+	proxyFor func(scheme, host string) (*url.URL, error)
 	done     chan struct{}
 	once     sync.Once
 }
@@ -30,6 +35,7 @@ func newBrowserProxy(resolver netIPResolver) (*browserProxy, error) {
 		listener: listener,
 		resolver: resolver,
 		dialer:   &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second},
+		proxyFor: netproxy.For,
 		done:     make(chan struct{}),
 	}
 	proxy.server = &http.Server{Handler: proxy, ReadHeaderTimeout: 10 * time.Second}
@@ -103,7 +109,7 @@ func (p *browserProxy) serveConnect(response http.ResponseWriter, request *http.
 		http.Error(response, "invalid CONNECT target", http.StatusBadRequest)
 		return
 	}
-	upstream, err := p.dialPublicHost(request.Context(), "tcp", host, port)
+	upstream, err := p.dialPublicHost(request.Context(), "https", host, port)
 	if err != nil {
 		http.Error(response, err.Error(), http.StatusForbidden)
 		return
@@ -135,22 +141,42 @@ func relayConnections(left, right net.Conn) {
 	<-done
 }
 
-func (p *browserProxy) dialPublicContext(ctx context.Context, network, address string) (net.Conn, error) {
+func (p *browserProxy) dialPublicContext(ctx context.Context, _, address string) (net.Conn, error) {
 	host, port, err := splitTargetAddress(address, "80")
 	if err != nil {
 		return nil, err
 	}
-	return p.dialPublicHost(ctx, network, host, port)
+	return p.dialPublicHost(ctx, "http", host, port)
 }
 
-func (p *browserProxy) dialPublicHost(ctx context.Context, network, host, port string) (net.Conn, error) {
+// dialPublicHost connects to a public address of host. When the process has
+// an outbound proxy for scheme://host, the connection is tunnelled through
+// it to the validated IP, so the proxy cannot be steered to a private
+// address by resolving host differently.
+//
+// The cost of that pinning is that the proxy sees an IP, never the
+// hostname: rules that route or block by domain do not apply, and the
+// target is whatever local DNS returned, not what the proxy would resolve.
+// The proxy policy must therefore not rely on domain rules for browser
+// fetches, and the local resolver must be trusted. Plain HTTP is tunnelled
+// too, as CONNECT <ip>:80: forwarding it in absolute form cannot pin the IP,
+// because a proxy takes the Host it sends upstream from the request line. An
+// HTTP proxy must therefore allow CONNECT to port 80 (Squid's default
+// "deny CONNECT !SSL_ports" refuses it); a SOCKS5 proxy has no such limit.
+func (p *browserProxy) dialPublicHost(ctx context.Context, scheme, host, port string) (net.Conn, error) {
 	ips, err := resolvePublicIPs(ctx, p.resolver, host)
 	if err != nil {
 		return nil, err
 	}
+	var upstream *url.URL
+	if p.proxyFor != nil {
+		if upstream, err = p.proxyFor(scheme, net.JoinHostPort(host, port)); err != nil {
+			return nil, err
+		}
+	}
 	var lastErr error
 	for _, ip := range ips {
-		connection, err := p.dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		connection, err := netproxy.DialVia(ctx, p.dialer, upstream, net.JoinHostPort(ip.String(), port))
 		if err == nil {
 			return connection, nil
 		}

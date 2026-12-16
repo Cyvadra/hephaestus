@@ -37,6 +37,7 @@ import (
 	"github.com/Cyvadra/hephaestus/internal/interaction"
 	"github.com/Cyvadra/hephaestus/internal/job"
 	"github.com/Cyvadra/hephaestus/internal/llm"
+	"github.com/Cyvadra/hephaestus/internal/netproxy"
 	"github.com/Cyvadra/hephaestus/internal/notify"
 	"github.com/Cyvadra/hephaestus/internal/plugin"
 	"github.com/Cyvadra/hephaestus/internal/plugin/builtin"
@@ -149,6 +150,9 @@ func main() {
 	if _, err := projects.EnsureDefault(); err != nil {
 		log.Fatalf("project: ensure default: %v", err)
 	}
+	// Clients built on http.DefaultTransport (web tools, weather, webhooks,
+	// QQ) follow the same proxy policy as the LLM client.
+	netproxy.Install()
 	llmClient := llm.NewWithLocalModel(cfg.DeepSeekAPIKey, cfg.LocalModelURL, cfg.LocalModelAPIKey).
 		WithAnthropic(cfg.AnthropicURL, cfg.AnthropicAPIKey, cfg.AnthropicWorkspace, cfg.AnthropicModels).
 		WithGuard(llm.GuardConfig{
