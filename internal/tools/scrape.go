@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -44,13 +45,29 @@ func (p duckDuckGoSearch) Search(ctx context.Context, query string, count int) (
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("DuckDuckGo returned status %d", response.StatusCode)
+		return nil, scrapeStatusError(response)
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, 2<<20))
 	if err != nil {
 		return nil, err
 	}
-	return extractDuckDuckGoResults(string(body), count), nil
+	results := extractDuckDuckGoResults(string(body), count)
+	if len(results) == 0 {
+		return nil, errUnrecognizedPage
+	}
+	return results, nil
+}
+
+// errUnrecognizedPage reports a scraped page with no result the provider's
+// patterns recognize. It is a failure, not an empty answer: an anti-bot page
+// or changed markup looks the same as a query with no matches, and only the
+// failure is worth hearing about.
+var errUnrecognizedPage = errors.New("no results recognized on the page (blocked, or the markup changed)")
+
+// scrapeStatusError turns a non-200 page into an *httpStatusError so a 429
+// starts a cooldown like any other provider's.
+func scrapeStatusError(response *http.Response) error {
+	return &httpStatusError{status: response.StatusCode, retryAfter: parseRetryAfter(response.Header.Get("Retry-After"))}
 }
 
 // extractDuckDuckGoResults parses the HTML result page. DuckDuckGo wraps
@@ -118,7 +135,7 @@ func (p sogouSearch) Search(ctx context.Context, query string, count int) ([]Sea
 		}
 		if resp.StatusCode != http.StatusOK {
 			_ = resp.Body.Close()
-			return nil, fmt.Errorf("Sogou returned status %d", resp.StatusCode)
+			return nil, scrapeStatusError(resp)
 		}
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close()
@@ -152,6 +169,14 @@ func (p sogouSearch) Search(ctx context.Context, query string, count int) ([]Sea
 				break
 			}
 		}
+		// The first page decides whether the markup is still understood;
+		// later pages may run out of results.
+		if page == 1 && len(results) == 0 {
+			return nil, errUnrecognizedPage
+		}
+	}
+	if len(results) == 0 { // a near-empty first page ended the loop early
+		return nil, errUnrecognizedPage
 	}
 	return results, nil
 }

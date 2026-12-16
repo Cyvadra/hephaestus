@@ -670,8 +670,9 @@ func stubResponse(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}
 }
 
-// A 429 is account-wide: the provider must stop rotating keys and pause.
-func TestBraveSearchStopsOnRateLimit(t *testing.T) {
+// Keys may be on separate accounts, so a 429 moves on to the next key; once
+// every key has answered 429 the provider pauses.
+func TestBraveSearchPausesWhenEveryKeyIsRateLimited(t *testing.T) {
 	queues := useTestQueues(t)
 	requests := 0
 	transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -689,8 +690,8 @@ func TestBraveSearchStopsOnRateLimit(t *testing.T) {
 	if !strings.Contains(err.Error(), "retry after 1m0s") {
 		t.Fatalf("error lost the Retry-After hint: %v", err)
 	}
-	if requests != 1 {
-		t.Fatalf("requests = %d, want 1 (no key rotation on 429)", requests)
+	if requests != 2 {
+		t.Fatalf("requests = %d, want 2 (each key tried once)", requests)
 	}
 	paused := time.Until(time.Unix(0, queues.queueFor("brave").pausedUntil.Load()))
 	if paused < 55*time.Second || paused > 60*time.Second {

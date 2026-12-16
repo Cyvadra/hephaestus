@@ -125,10 +125,11 @@ func deepseekPost(ctx context.Context, client *http.Client, baseURL, apiKey, pat
 				Message string `json:"message"`
 			} `json:"error"`
 		}
-		if json.Unmarshal(data, &apiErr) == nil && apiErr.Error.Message != "" {
-			return fmt.Errorf("server returned HTTP %d: %s", resp.StatusCode, apiErr.Error.Message)
+		statusErr := &httpStatusError{status: resp.StatusCode, retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
+		if json.Unmarshal(data, &apiErr) == nil {
+			statusErr.detail = apiErr.Error.Message
 		}
-		return fmt.Errorf("server returned HTTP %d", resp.StatusCode)
+		return statusErr
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("invalid JSON response: %w", err)

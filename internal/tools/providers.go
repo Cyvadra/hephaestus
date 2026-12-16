@@ -129,11 +129,12 @@ func (p serpapiSearch) Search(ctx context.Context, query string, count int) ([]S
 }
 
 // pauseIfRateLimited starts a cooldown for provider when err is a rate-limit
-// response, honouring its Retry-After. It covers every provider, keyed or
-// not, since the aggregator calls it on each Search result.
+// response, honouring its Retry-After. The aggregator calls it on each Search
+// result, so it covers every provider that reports a non-2xx answer as an
+// *httpStatusError, which they all do.
 func pauseIfRateLimited(provider string, err error) {
 	var statusErr *httpStatusError
-	if errors.As(err, &statusErr) && statusErr.rateLimited() {
+	if err != nil && errors.As(err, &statusErr) && statusErr.rateLimited() {
 		sharedWebProviderQueues.cooldown(provider, providerCooldown(statusErr.retryAfter))
 	}
 }
@@ -141,13 +142,17 @@ func pauseIfRateLimited(provider string, err error) {
 // rotateKeys calls try with each key until one succeeds. The aggregator paced
 // the first attempt; every later one is paced here so rotation cannot bypass
 // the provider's rate limit, and is skipped if the provider is cooling down.
-// A 429 applies to the whole account, so it ends rotation instead of trying
-// the next key and starts a cooldown: here, so that it is in place before
-// rotateKeys returns, as well as in the aggregator. The start
-// index is taken once, so concurrent searches advancing the shared counter
-// cannot make one call retry a key it already tried.
+// Keys may belong to separate accounts, so a 429 on one key, whether a rate
+// limit or a used-up quota, moves on to the next. Only when every key tried
+// answered 429 is the provider paused: here, so that the cooldown is in place
+// before rotateKeys returns, with the shortest Retry-After seen, since that
+// is when the first key frees up. If any key failed another way, that error
+// is returned instead, so the aggregator reports it and starts no cooldown.
+// The start index is taken once, so concurrent searches advancing the shared
+// counter cannot make one call retry a key it already tried.
 func rotateKeys(ctx context.Context, provider string, keys *APIKeyPool, try func(key string) ([]SearchResult, error)) ([]SearchResult, error) {
 	var lastErr error
+	var rateLimited *httpStatusError
 	start := keys.current.Add(1) - 1
 	for attempt := range keys.Len() {
 		if attempt > 0 {
@@ -162,12 +167,18 @@ func rotateKeys(ctx context.Context, provider string, keys *APIKeyPool, try func
 		}
 		var statusErr *httpStatusError
 		if errors.As(err, &statusErr) && statusErr.rateLimited() {
-			pauseIfRateLimited(provider, err)
-			return nil, err
+			if rateLimited == nil || providerCooldown(statusErr.retryAfter) < providerCooldown(rateLimited.retryAfter) {
+				rateLimited = statusErr
+			}
+			continue
 		}
 		lastErr = err
 	}
-	return nil, lastErr
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	pauseIfRateLimited(provider, rateLimited)
+	return nil, rateLimited
 }
 
 func serpapiParameters(engine, query string) map[string]string {
@@ -244,13 +255,19 @@ func decodeSearch(client *http.Client, request *http.Request, path string, count
 type httpStatusError struct {
 	status     int
 	retryAfter time.Duration
+	// detail is the server's own explanation, when it gave one.
+	detail string
 }
 
 func (e *httpStatusError) Error() string {
-	if e.retryAfter > 0 {
-		return fmt.Sprintf("server returned HTTP %d (retry after %s)", e.status, e.retryAfter)
+	message := fmt.Sprintf("server returned HTTP %d", e.status)
+	if e.detail != "" {
+		message += ": " + e.detail
 	}
-	return fmt.Sprintf("server returned HTTP %d", e.status)
+	if e.retryAfter > 0 {
+		message += fmt.Sprintf(" (retry after %s)", e.retryAfter)
+	}
+	return message
 }
 
 func (e *httpStatusError) rateLimited() bool {

@@ -177,7 +177,10 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolki
 }
 
 func (t *WebFetchTool) fetch(ctx context.Context, provider webFetchProvider, target *url.URL) (string, error) {
-	if err := sharedWebProviderQueues.wait(ctx, provider.Name()); err != nil {
+	// Fetch providers pace in their own queues: "deepseek" also names the
+	// search provider, and a cooldown after a search 429 must not hold
+	// page fetches, which use a different endpoint.
+	if err := sharedWebProviderQueues.wait(ctx, "fetch:"+provider.Name()); err != nil {
 		return "", err
 	}
 	return provider.Fetch(ctx, target)

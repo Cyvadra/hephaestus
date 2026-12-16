@@ -117,7 +117,10 @@ func dialConnect(ctx context.Context, dialer *net.Dialer, proxyURL *url.URL, add
 		deadline = ctxDeadline
 	}
 	_ = conn.SetDeadline(deadline)
-	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	// The callback gets its own copy: conn is replaced by the TLS
+	// connection below, and the raw one carries every deadline anyway.
+	raw := conn
+	stop := context.AfterFunc(ctx, func() { _ = raw.SetDeadline(time.Unix(1, 0)) })
 	defer stop()
 
 	if strings.EqualFold(proxyURL.Scheme, "https") {

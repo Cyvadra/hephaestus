@@ -41,8 +41,8 @@ func TestWebSearchErrorDistinguishesEmptyFromFailed(t *testing.T) {
 	}
 }
 
-// A SerpApi 429, which the SDK reports as its own error type, must end key
-// rotation after one request and start a cooldown.
+// A SerpApi 429, which the SDK reports as its own error type, is recognized
+// as a rate limit: once every key has answered 429, a cooldown starts.
 func TestSerpAPISearchTreats429AsRateLimit(t *testing.T) {
 	queues := useTestQueues(t)
 	requests := 0
@@ -56,8 +56,8 @@ func TestSerpAPISearchTreats429AsRateLimit(t *testing.T) {
 	if !errors.As(err, &statusErr) || !statusErr.rateLimited() {
 		t.Fatalf("error = %v, want a rate-limit httpStatusError", err)
 	}
-	if requests != 1 || !queues.coolingDown("serpapi") {
-		t.Fatalf("requests=%d cooling=%v, want 1 and true", requests, queues.coolingDown("serpapi"))
+	if requests != 2 || !queues.coolingDown("serpapi") {
+		t.Fatalf("requests=%d cooling=%v, want 2 and true", requests, queues.coolingDown("serpapi"))
 	}
 }
 
