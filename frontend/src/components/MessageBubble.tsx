@@ -1,3 +1,4 @@
+import { keepCollapsedPanelInView } from '../lib/collapsiblePanel'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { Check, Copy, Download, FileText, GitFork, Pencil, RefreshCw, StepForward } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -395,7 +396,7 @@ function CollapsibleContextPanel({ title, pinned, hovered, onPinnedChange, onHov
 }) {
   return (
     <div className="reasoning-panel">
-      <details className="reasoning-details" open={pinned}>
+      <details className="reasoning-details" open={pinned} onToggle={keepCollapsedPanelInView}>
         <summary
           className="reasoning-summary"
           onMouseEnter={() => onHoveredChange(true)}

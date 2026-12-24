@@ -6088,7 +6088,8 @@ body {
     align-self: center;
     overflow-y: auto;
     scrollbar-gutter: stable;
-    padding: 28px var(--message-list-padding-horizontal)
+    --messages-pane-padding-top: 28px;
+    padding: var(--messages-pane-padding-top) var(--message-list-padding-horizontal) 28px
 }
 
 .welcome-card,.empty-state-card {
@@ -6443,6 +6444,17 @@ body {
     font-size: 13px;
     font-weight: 500;
     line-height: 20px
+}
+
+/* Keep the toggle reachable while scrolling through long expanded reasoning.
+   Browsers inset the sticky area by the pane's padding, so offset it to sit flush. */
+details[open] > .reasoning-summary {
+    position: sticky;
+    top: calc(-1 * var(--messages-pane-padding-top));
+    z-index: 2;
+    box-sizing: border-box;
+    width: 100%;
+    background: var(--dsw-alias-bg-base)
 }
 
 .reasoning-summary:hover {
@@ -7532,7 +7544,7 @@ body {
     .configuration-sidebar-scrim { display: block }
     .configurations-shell .main-panel { width: 100%; margin-left: 0 }
 
-    .chat-surface.new-session .messages-pane { padding-top: 12px }
+    .chat-surface.new-session .messages-pane { --messages-pane-padding-top: 12px }
 
     .chat-surface.new-session .empty-state-card { margin: 16px auto }
 

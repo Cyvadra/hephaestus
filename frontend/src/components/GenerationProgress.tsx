@@ -4,6 +4,7 @@ import i18n from '../i18n'
 import Markdown from './Markdown'
 import type { InteractionRequest, QuestionsInteractionRequest, StreamToolCall } from '../api/types'
 import type { AuthorizationMode } from '../lib/composerOptions'
+import { keepCollapsedPanelInView } from '../lib/collapsiblePanel'
 import { normalizeQuestionAnswers, type DraftQuestionAnswer } from '../lib/questionAnswers'
 
 export type StreamActivity =
@@ -25,7 +26,7 @@ export default function GenerationProgress({ content, activities, onRespondToPer
   const { t } = useTranslation()
   return (
     <div className="message-stack generation-progress">
-      <details className="reasoning-panel" open>
+      <details className="reasoning-panel" open onToggle={keepCollapsedPanelInView}>
         <summary className="reasoning-summary">
           <span className="reasoning-spinner" aria-hidden="true" />
           {t('chat.reasoning.inProgress')}
