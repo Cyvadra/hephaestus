@@ -1,4 +1,4 @@
-import type { ChatRun, ChatRunKind, ConfigurationByKind, ConfigurationCatalog, ConfigurationKind, ConfigurationMessage, ConciergeItem, GenerationOptions, HistoryResponse, JobRun, JobRunDetail, MessageSearchResult, Project, SendMessageResponse, Session, SteeringMode, SteeringResponse, SubagentRunDetail, WorkflowRun, WorkflowRunDetail } from './types'
+import type { ChatRun, ChatRunKind, ConfigurationByKind, ConfigurationCatalog, ConfigurationKind, ConfigurationMessage, ConciergeItem, GenerationOptions, HistoryResponse, JobRun, JobRunDetail, MessageSearchResult, Project, SendMessageResponse, Session, SessionGoal, SteeringMode, SteeringResponse, SubagentRunDetail, SummarizeDirection, WorkflowRun, WorkflowRunDetail } from './types'
 import { authFetch } from './auth'
 
 const BASE = '/api/v1'
@@ -106,8 +106,9 @@ export const sendCommand = (sessionId: number, text: string) =>
 export const getCommandHelp = () =>
   fetchJSON<{ help: string }>(`${BASE}/commands/help`)
 
-export const getHistory = (sessionId: number, signal?: AbortSignal) =>
-  fetchJSON<HistoryResponse>(`${BASE}/sessions/${sessionId}/history`, { signal })
+/** Summaries are those of the branch ending at leafId, or of the active branch. */
+export const getHistory = (sessionId: number, signal?: AbortSignal, leafId?: number | null) =>
+  fetchJSON<HistoryResponse>(`${BASE}/sessions/${sessionId}/history${leafId == null ? '' : `?active_leaf_message_id=${leafId}`}`, { signal })
 
 export const getSubagentRun = (runId: number, signal?: AbortSignal) =>
   fetchJSON<SubagentRunDetail>(`${BASE}/subagent-runs/${runId}`, { signal })
@@ -193,6 +194,20 @@ export const editAssistantMessage = (
       content,
     }),
   })
+
+/** Starts a run that condenses one side of a user message for the model. */
+export const startSummarize = (sessionId: number, messageId: number, direction: SummarizeDirection, activeLeafMessageId: number | null) =>
+  fetchJSON<ChatRun>(`${BASE}/sessions/${sessionId}/messages/${messageId}/summarize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ direction, active_leaf_message_id: activeLeafMessageId }),
+  })
+
+export const getGoal = (sessionId: number, signal?: AbortSignal) =>
+  fetchJSON<{ goal: SessionGoal | null }>(`${BASE}/sessions/${sessionId}/goal`, { signal })
+
+export const clearGoal = (sessionId: number) =>
+  fetchJSON<void>(`${BASE}/sessions/${sessionId}/goal`, { method: 'DELETE' })
 
 export const regenerate = (sessionId: number) =>
   fetchJSON<SendMessageResponse>(`${BASE}/sessions/${sessionId}/regenerate`, {

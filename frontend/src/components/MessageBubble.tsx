@@ -1,9 +1,9 @@
 import { keepCollapsedPanelInView } from '../lib/collapsiblePanel'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
-import { Check, Copy, Download, FileText, GitFork, Pencil, RefreshCw, StepForward } from 'lucide-react'
+import { ArrowDownToLine, ArrowUpToLine, Check, Copy, Download, FileText, GitFork, Pencil, RefreshCw, StepForward } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import Markdown from './Markdown'
-import type { ChatMessage, ToolCall } from '../api/types'
+import type { ChatMessage, SummarizeDirection, ToolCall } from '../api/types'
 import { downloadAttachment } from '../api/client'
 import { siblings, descendToLeaf } from '../lib/tree'
 import { formatSize, parseAttachmentPrefix } from '../lib/attachments'
@@ -25,9 +25,12 @@ interface Props {
   onFork?: () => void
   onRegenerate?: () => void
   onContinue?: () => void
+  onSummarize?: (direction: SummarizeDirection) => void
+  summarizeDisabled?: boolean
+  canSummarizeUpTo?: boolean
 }
 
-export default function MessageBubble({ msg, branchMessage, processMessages, childrenMap, defaultReasoningOpen = false, onBranchSwitch, onEditResend, onEditAssistant, editSaving = false, editDisabled = false, forkDisabled = false, readOnly = false, onFork, onRegenerate, onContinue }: Props) {
+export default function MessageBubble({ msg, branchMessage, processMessages, childrenMap, defaultReasoningOpen = false, onBranchSwitch, onEditResend, onEditAssistant, editSaving = false, editDisabled = false, forkDisabled = false, readOnly = false, onFork, onRegenerate, onContinue, onSummarize, summarizeDisabled = false, canSummarizeUpTo = true }: Props) {
   const { t, i18n } = useTranslation()
   const [editing, setEditing] = useState(false)
   const [userEditWidth, setUserEditWidth] = useState<number | null>(null)
@@ -152,6 +155,28 @@ export default function MessageBubble({ msg, branchMessage, processMessages, chi
                 >
                   <Pencil />
                 </button>}
+                {onSummarize && canSummarizeUpTo && (
+                  <button
+                    onClick={() => onSummarize('up_to')}
+                    className="message-action-btn message-icon-btn"
+                    disabled={summarizeDisabled}
+                    aria-label={t('chat.summarize.upTo')}
+                    title={t('chat.summarize.upTo')}
+                  >
+                    <ArrowUpToLine />
+                  </button>
+                )}
+                {onSummarize && (
+                  <button
+                    onClick={() => onSummarize('from')}
+                    className="message-action-btn message-icon-btn"
+                    disabled={summarizeDisabled}
+                    aria-label={t('chat.summarize.from')}
+                    title={t('chat.summarize.from')}
+                  >
+                    <ArrowDownToLine />
+                  </button>
+                )}
               </div>
             </>
           )}

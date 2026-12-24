@@ -6283,6 +6283,83 @@ body {
     white-space: pre-wrap
 }
 
+.summary-divider {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: var(--chat-content-max-width);
+    margin: 0 auto 24px;
+    color: var(--dsw-alias-label-tertiary);
+    font-size: 13px;
+    line-height: 20px
+}
+
+.summary-divider > summary {
+    padding: 6px 0;
+    border-top: 1px dashed var(--dsw-alias-border-l2);
+    text-align: center;
+    cursor: pointer
+}
+
+.summary-divider-body {
+    padding: 8px 14px;
+    color: var(--dsw-alias-label-secondary)
+}
+
+.goal-bar {
+    box-sizing: border-box;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    width: 100%;
+    max-width: var(--chat-content-max-width);
+    margin: 0 auto 8px;
+    padding: 8px 12px;
+    border: 1px solid var(--dsw-alias-border-l2);
+    border-radius: 12px;
+    background: var(--dsw-alias-bg-layer-1);
+    color: var(--dsw-alias-label-primary);
+    font-size: 13px;
+    line-height: 20px
+}
+
+.goal-bar > svg {
+    flex: none;
+    margin-top: 3px
+}
+
+.goal-bar.active {
+    border-color: color-mix(in srgb,var(--dsw-alias-brand-primary) 40%,var(--dsw-alias-border-l2))
+}
+
+.goal-bar-text {
+    flex: 1;
+    min-width: 0
+}
+
+.goal-bar-head {
+    display: flex;
+    gap: 8px
+}
+
+.goal-bar-head > strong,.goal-bar-head > small {
+    flex: none
+}
+
+.goal-bar-condition,.goal-bar-reason {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap
+}
+
+.goal-bar-condition {
+    flex: 1
+}
+
+.goal-bar-reason {
+    color: var(--dsw-alias-label-secondary)
+}
+
 /* Ephemeral /btw answer card. It sits inside the message column but is not
    part of the message tree, so it borrows the site's module-card treatment:
    a hairline border and a faint brand tint instead of a message bubble. */

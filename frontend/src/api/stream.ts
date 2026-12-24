@@ -1,6 +1,6 @@
-import { ensureOk, startBtwQuestion, startChatRun, startChatRunWithFiles, startConfigurationCompletion, type ConfigurationCompletionRequest } from './client'
+import { ensureOk, startBtwQuestion, startChatRun, startChatRunWithFiles, startConfigurationCompletion, startSummarize, type ConfigurationCompletionRequest } from './client'
 import { authFetch } from './auth'
-import type { ChatRun, ChatRunDone, GenerationOptions, InteractionRequest, SendMessageResponse, Session, StreamToolCall } from './types'
+import type { ChatRun, ChatRunDone, GenerationOptions, InteractionRequest, SendMessageResponse, Session, StreamToolCall, SummarizeDirection } from './types'
 
 export type StreamEvent =
   | { sequence: number; type: 'delta'; data: string }
@@ -86,6 +86,12 @@ export async function* streamRegenerate(sessionId: number, options: GenerationOp
 export async function* streamContinue(sessionId: number, messageId: number, options: GenerationOptions, signal?: AbortSignal, onAccepted?: (run: ChatRun) => void | Promise<void>): AsyncGenerator<StreamEvent> {
   const run = await startChatRun(sessionId, 'continue', '', options, messageId)
   if (!isChatRun(run)) return
+  await onAccepted?.(run)
+  yield* streamRun(run.id, signal)
+}
+
+export async function* streamSummarize(sessionId: number, messageId: number, direction: SummarizeDirection, activeLeafMessageId: number | null, signal?: AbortSignal, onAccepted?: (run: ChatRun) => void | Promise<void>): AsyncGenerator<StreamEvent> {
+  const run = await startSummarize(sessionId, messageId, direction, activeLeafMessageId)
   await onAccepted?.(run)
   yield* streamRun(run.id, signal)
 }

@@ -107,7 +107,29 @@ export interface StreamToolCall {
   output_carriage_return?: boolean
 }
 
-export type ChatRunKind = 'message' | 'regenerate' | 'continue' | 'subagent_resume'
+export type SummarizeDirection = 'from' | 'up_to'
+
+/** One span of the active branch that the model sees condensed. */
+export interface HistorySummary {
+  /** 0 when the span begins at the start of the branch. */
+  first_message_id: number
+  last_message_id: number
+  content: string
+}
+
+export type GoalStatus = 'active' | 'paused' | 'met' | 'unfinished' | 'impossible'
+
+export interface SessionGoal {
+  id: number
+  session_id: number
+  condition: string
+  status: GoalStatus
+  turns: number
+  auto_turns: number
+  reason: string
+}
+
+export type ChatRunKind = 'message' | 'regenerate' | 'continue' | 'subagent_resume' | 'summarize' | 'goal_continue'
 export type ChatRunStatus = 'pending' | 'running' | 'cancelling' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted'
 
 export interface ChatRunSnapshot {
@@ -199,6 +221,8 @@ export interface HistoryResponse {
   messages: ChatMessage[]
   reasoning_effort: string
   auto_approve: boolean
+  summaries: HistorySummary[]
+  goal: SessionGoal | null
 }
 
 export type ReasoningEffort = 'none' | 'low' | 'high' | 'max'

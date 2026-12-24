@@ -3,11 +3,14 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useCal
 import { useSearchParams } from 'react-router-dom'
 import { ArrowDown, ChevronDown, ChevronUp, UploadCloud, Zap } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { cancelChatRun, cancelSteering, cancelSubagentRun, createSession, editAssistantMessage, forkSessionAtMessage, getActiveChatRun, getCommandHelp, getConfigurationCatalog, getHistory, getSteering, getSubagentRun, listConcierges, putSteering, respondToInteraction, respondToQuestions, sendCommand, setAutomaticApproval, updateSession } from '../api/client'
-import { streamBtwQuestion, streamContinue, streamMessage, streamRegenerate, streamRun, type StreamEvent } from '../api/stream'
-import type { ChatMessage, ChatRun, ConciergeItem, GenerationOptions, InteractionRequest, PermissionInteractionRequest, QuestionsInteractionRequest, ReasoningEffort, ReplayedMessage, SendMessageResponse, Session, SessionTarget, SteeringMode, StreamToolCall, SubagentRunDetail, UploadResult } from '../api/types'
+import { cancelChatRun, cancelSteering, cancelSubagentRun, clearGoal, createSession, editAssistantMessage, forkSessionAtMessage, getActiveChatRun, getCommandHelp, getConfigurationCatalog, getGoal, getHistory, getSteering, getSubagentRun, listConcierges, putSteering, respondToInteraction, respondToQuestions, sendCommand, setAutomaticApproval, updateSession } from '../api/client'
+import { streamBtwQuestion, streamContinue, streamMessage, streamRegenerate, streamRun, streamSummarize, type StreamEvent } from '../api/stream'
+import type { ChatMessage, ChatRun, ConciergeItem, GenerationOptions, HistorySummary, InteractionRequest, PermissionInteractionRequest, QuestionsInteractionRequest, ReasoningEffort, ReplayedMessage, SendMessageResponse, Session, SessionGoal, SessionTarget, SteeringMode, StreamToolCall, SubagentRunDetail, SummarizeDirection, UploadResult } from '../api/types'
 import { activePath, buildById, buildChildrenMap } from '../lib/tree'
 import { parseBtwCommand, type BtwAnswer } from '../lib/btw'
+import { summariesByItem } from '../lib/summaries'
+import GoalBar from './GoalBar'
+import SummaryDivider from './SummaryDivider'
 import MessageBubble from './MessageBubble'
 import BtwAnswerCard from './BtwAnswerCard'
 import Composer from './Composer'
@@ -190,6 +193,9 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   const [optimisticUserMessage, setOptimisticUserMessage] = useState<ChatMessage | null>(null)
   const [regeneratingMessageId, setRegeneratingMessageId] = useState<number | null>(null)
   const [continuingMessageId, setContinuingMessageId] = useState<number | null>(null)
+  const [summarizingMessageId, setSummarizingMessageId] = useState<number | null>(null)
+  const [summaries, setSummaries] = useState<HistorySummary[]>([])
+  const [goal, setGoal] = useState<SessionGoal | null>(null)
   const [editingMessageId, setEditingMessageId] = useState<number | null>(null)
   const [forking, setForking] = useState(false)
   const [commandResponse, setCommandResponse] = useState<string | null>(null)
@@ -226,6 +232,8 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   const acceptedInputIdRef = useRef<number | null>(null)
   const branchRevisionRef = useRef(0)
   const selectedBranchRef = useRef(false)
+  // Leaf picked with the branch switcher; only meaningful with selectedBranchRef.
+  const selectedLeafRef = useRef<number | null>(null)
   const streamAbortRef = useRef<AbortController | null>(null)
   const streamSessionRef = useRef<number | null>(null)
   const currentSessionRef = useRef<number | null>(sessionId)
@@ -303,6 +311,9 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     clearStreamingPresentation()
     setRegeneratingMessageId(null)
     setContinuingMessageId(null)
+    setSummarizingMessageId(null)
+    setSummaries([])
+    setGoal(null)
     optionsOwnerRef.current = null
     createdSessionRef.current = null
     // A pending ?highlight= scrolls to a specific message once messages load,
@@ -344,13 +355,15 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     const isCurrent = () => !signal?.aborted && epoch === viewEpochRef.current
       && currentSessionRef.current === targetSessionId && request === historyRequestRef.current
       && stream === streamAbortRef.current && branchRevision === branchRevisionRef.current
-    const h = await getHistory(targetSessionId, signal)
+    const h = await getHistory(targetSessionId, signal, preserveBranch && selectedBranchRef.current ? selectedLeafRef.current : null)
     if (!isCurrent()) return
     const run = h.session.ParentSubagentRunID == null ? null : await getSubagentRun(h.session.ParentSubagentRunID, signal)
     if (!isCurrent()) return
     setActiveSession(h.session)
     setActiveSubagentRun(run)
     setMessages(h.messages)
+    setSummaries(h.summaries ?? [])
+    setGoal(h.goal ?? null)
     // Read at commit time: the run can be acknowledged while this request is in
     // flight, so a stale response must not retire the bubble early and a fresh
     // one must retire it even if the id swap has not been applied yet.
@@ -462,7 +475,9 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
           onSessionUpdated,
           onSteeringUpdated: () => handleSteeringUpdated(resolvedSessionId),
           onDone: data => {
-            if (isCurrent()) completedLeafId = data.message?.ID
+            if (!isCurrent()) return
+            completedLeafId = data.message?.ID
+            if (data.command_response) setCommandResponse(data.command_response)
           },
           onError: setError,
           isCurrent,
@@ -672,6 +687,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   const childrenMap = useMemo(() => buildChildrenMap(messages), [messages])
   const path = useMemo(() => activePath(localLeafId, buildById(messages)), [messages, localLeafId])
   const displayMessages = useMemo(() => groupToolChains(path), [path])
+  const itemSummaries = useMemo(() => summariesByItem(displayMessages, summaries), [displayMessages, summaries])
   const lastAssistantIdx = useMemo(
     () => displayMessages.map(item => item.message.Role).lastIndexOf('assistant'),
     [displayMessages],
@@ -1093,6 +1109,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         onDone: async data => {
           if (!isCurrent()) return
           completed = true
+          if (data.command_response) setCommandResponse(data.command_response)
           if (await settleStream(resolvedSessionId, epoch, isCurrent, data.message?.ID)) setActiveMessageId(null)
         },
         onError: setError,
@@ -1134,6 +1151,58 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
       setContinuingMessageId,
     )
   }, [generationOptions, resolvedSessionId, runExistingSessionStream])
+
+  const handleSummarize = useCallback(async (messageId: number, direction: SummarizeDirection) => {
+    if (resolvedSessionId == null || streaming) return
+    setCommandResponse(null)
+    await runExistingSessionStream(
+      messageId,
+      (signal, onAccepted) => streamSummarize(resolvedSessionId, messageId, direction, localLeafId, signal, onAccepted),
+      setSummarizingMessageId,
+    )
+  }, [localLeafId, resolvedSessionId, runExistingSessionStream, streaming])
+
+  // A finished turn is judged on the server afterwards, so keep reading the
+  // goal until the check settles or starts the next turn. A user turn resumes a
+  // paused goal only after its stream closed, so a paused goal is read for a
+  // short while too.
+  const [goalSettling, setGoalSettling] = useState(false)
+  useEffect(() => {
+    if (!streaming) return
+    setGoalSettling(false)
+    return () => setGoalSettling(true)
+  }, [streaming])
+  useEffect(() => {
+    if (!goalSettling) return
+    const timer = window.setTimeout(() => setGoalSettling(false), 15_000)
+    return () => window.clearTimeout(timer)
+  }, [goalSettling])
+  const goalPending = !streaming && (goal?.status === 'active' || (goalSettling && goal?.status === 'paused'))
+  useEffect(() => {
+    if (!goalPending || resolvedSessionId == null) return
+    const controller = new AbortController()
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      void getGoal(resolvedSessionId, controller.signal).then(response => {
+        if (!controller.signal.aborted) setGoal(response.goal)
+      }).catch(() => undefined)
+    }, 3000)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+    }
+  }, [goalPending, resolvedSessionId])
+
+  const handleClearGoal = useCallback(async () => {
+    if (resolvedSessionId == null) return
+    const epoch = viewEpochRef.current
+    try {
+      await clearGoal(resolvedSessionId)
+      if (epoch === viewEpochRef.current) setGoal(null)
+    } catch (cause) {
+      if (epoch === viewEpochRef.current) setError(String(cause))
+    }
+  }, [resolvedSessionId])
 
   const handleEditAssistant = useCallback(async (messageId: number, content: string) => {
     if (resolvedSessionId == null || localLeafId == null) return
@@ -1408,7 +1477,13 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
                   onBranchSwitch={leaf => {
                     branchRevisionRef.current++
                     selectedBranchRef.current = true
+                    selectedLeafRef.current = leaf
                     setLocalLeafId(leaf)
+                    // Summaries belong to a branch. A running turn reloads
+                    // them itself when it ends.
+                    if (resolvedSessionId != null && !streaming) {
+                      void loadHistory(resolvedSessionId, undefined, undefined, true, false).catch((cause: unknown) => setError(String(cause)))
+                    }
                   }}
                   onEditResend={(newText) => handleSend(newText, [], item.message.ParentMessageID)}
                   onEditAssistant={(content) => handleEditAssistant(item.message.ID, content)}
@@ -1421,8 +1496,12 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
                   onContinue={!isSubagentSession && item.message.ID === localLeafId && idx === lastAssistantIdx && !streaming && item.message.Content.trim() && (!item.message.ToolCalls || item.message.ToolCalls.length === 0)
                     ? () => handleContinue(item.message.ID)
                     : undefined}
+                  onSummarize={isSubagentSession ? undefined : direction => void handleSummarize(item.message.ID, direction)}
+                  summarizeDisabled={streaming || editingMessageId != null}
+                  canSummarizeUpTo={idx > 0}
                 />
               )}
+              {itemSummaries.get(item.message.ID)?.map(summary => <SummaryDivider key={summary.last_message_id} summary={summary} />)}
             </Fragment>
           ))
         )}
@@ -1437,7 +1516,10 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
             />
           </div>
         )}
-        {streaming && regeneratingMessageId == null && continuingMessageId == null && (
+        {summarizingMessageId != null && (
+          <div className="command-block" role="status">{t('chat.summarize.running')}</div>
+        )}
+        {streaming && regeneratingMessageId == null && continuingMessageId == null && summarizingMessageId == null && (
           <div className="message-row assistant">
       <GenerationProgress content={streamingText} activities={streamingActivities} onRespondToPermission={handlePermissionResponse} onRespondToQuestions={handleQuestionsResponse} authorizationMode={authorizationMode} onAutoApprovePermission={handleAutomaticPermissionApproval} />
           </div>
@@ -1482,6 +1564,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
           </button>
         )}
       </div>
+      {goal && !isSubagentSession && <GoalBar goal={goal} onClear={() => void handleClearGoal()} />}
       {(!isSubagentSession || subagentRunLive) && <Composer
         steeringOnly={isSubagentSession}
         focusKey={resolvedSessionId == null ? `new:${isChoosingConcierge}` : String(resolvedSessionId)}

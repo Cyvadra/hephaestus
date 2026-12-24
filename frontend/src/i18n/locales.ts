@@ -61,6 +61,24 @@ export const resources = {
           failed: '命令加载失败，点击重试',
           unavailable: '没有可用命令',
         },
+        summarize: {
+          from: '从此处开始总结',
+          upTo: '总结到此处',
+          running: '正在总结…',
+          dividerUpTo: '模型只会看到以上消息的摘要',
+          dividerFrom: '模型只会看到此前一段消息的摘要',
+        },
+        goal: {
+          clear: '清除目标',
+          turns: '{{count}} 轮',
+          status: {
+            active: '目标进行中',
+            paused: '目标已暂停',
+            met: '目标已达成',
+            unfinished: '目标已结束，尚未完成',
+            impossible: '目标无法达成',
+          },
+        },
         btw: {
           label: '顺便一问',
           thinking: '正在回答…',
@@ -373,6 +391,25 @@ export const resources = {
           loading: 'Loading commands…',
           failed: 'Failed to load commands — click to retry',
           unavailable: 'No commands available',
+        },
+        summarize: {
+          from: 'Summarize from here',
+          upTo: 'Summarize up to here',
+          running: 'Summarizing…',
+          dividerUpTo: 'The model sees a summary of the messages above',
+          dividerFrom: 'The model sees a summary of the preceding section',
+        },
+        goal: {
+          clear: 'Clear goal',
+          turns_one: '{{count}} turn',
+          turns_other: '{{count}} turns',
+          status: {
+            active: 'Working toward goal',
+            paused: 'Goal paused',
+            met: 'Goal met',
+            unfinished: 'Goal ended unfinished',
+            impossible: 'Goal cannot be met',
+          },
         },
         btw: {
           label: 'By the way',
