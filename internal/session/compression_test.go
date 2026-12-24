@@ -249,3 +249,55 @@ func TestResolveCompressionReAdoptsAfterSwitchBack(t *testing.T) {
 		t.Fatalf("re-adopted in-memory pointer = %+v, want %d", current.CompressionID, row.ID)
 	}
 }
+
+// Regenerating inside the newest summary must not lose the earlier one, and
+// returning to the old branch must bring both back.
+func TestResolveCompressionKeepsEarlierSummariesOnPath(t *testing.T) {
+	db, sess, messages := compressionFixture(t)
+	svc := New(db)
+	row, err := store.CompressionFromSegments(sess.ID, []store.CompressionSegment{
+		{LastMessageID: messages[1].ID, Messages: datatypes.JSON(`["early"]`)},
+		{FirstMessageID: messages[2].ID, LastMessageID: messages[3].ID, Messages: datatypes.JSON(`["late"]`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.StoreCompressionRow(row); err != nil {
+		t.Fatal(err)
+	}
+	sibling := store.ChatMessage{SessionID: sess.ID, Role: "assistant", Content: "four again"}
+	if err := db.Create(&sibling).Error; err != nil {
+		t.Fatal(err)
+	}
+	regenerated := append(append([]store.ChatMessage(nil), messages[:3]...), sibling)
+	resolve := func(path []store.ChatMessage) *store.Compression {
+		t.Helper()
+		current := reloadSession(t, db, sess.ID)
+		got, err := svc.ResolveCompression(&current, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	// The second pass follows the pointer stored by the first.
+	for pass := range 2 {
+		got := resolve(regenerated)
+		if got == nil || got.LastMessageID != messages[1].ID || string(got.Messages) != `["early"]` || got.KeepsEarlier || len(got.Earlier) != 0 {
+			t.Fatalf("pass %d: compression = %+v", pass, got)
+		}
+	}
+	if got := resolve(messages); got == nil || got.LastMessageID != messages[3].ID || len(got.Earlier) == 0 {
+		t.Fatalf("original branch: compression = %+v", got)
+	}
+	if got := resolve(messages[:1]); got != nil {
+		t.Fatalf("path before every summary: compression = %+v", got)
+	}
+	// A summary covering more of this branch wins over a newer partial one.
+	wide := compressionRow(t, db, sess.ID, messages[0].ID, sibling.ID, time.Now().Add(-time.Hour))
+	if err := db.Model(&store.Session{}).Where("id = ?", sess.ID).Updates(map[string]any{"compression_id": nil, "compression_last_message_id": nil}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got := resolve(regenerated); got == nil || got.ID != wide.ID {
+		t.Fatalf("compression = %+v, want row %d", got, wide.ID)
+	}
+}

@@ -94,6 +94,9 @@ func (r CompactResult) Message() string {
 		}
 		return "Compaction skipped: " + reason + "."
 	}
+	if r.AfterUnits >= r.BeforeUnits {
+		return fmt.Sprintf("Summary saved. The context went from %d to %d estimated units because messages an earlier summary covered are in context again.", r.BeforeUnits, r.AfterUnits)
+	}
 	return fmt.Sprintf("Context compacted: %d -> %d estimated units.", r.BeforeUnits, r.AfterUnits)
 }
 
@@ -690,7 +693,7 @@ func (p *Pipeline) Continue(ctx context.Context, sessionID, messageID uint, opts
 		return nil, fmt.Errorf("chat: message %d is not a continuable assistant response", messageID)
 	}
 
-	contextMessages, err := p.buildContext(prep.registry, prep.settings, prep.activePath[:len(prep.activePath)-1], prep.compRow, prep.vars)
+	contextMessages, err := p.continueContext(prep, prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -712,6 +715,19 @@ func (p *Pipeline) Continue(ctx context.Context, sessionID, messageID uint, opts
 		return nil, err
 	}
 	return &TurnResult{Message: saved, Metadata: map[string]any{}}, nil
+}
+
+// continueContext is the context before prefix, the last message of the path.
+// A summary that ends at prefix stays in place of the messages it covers.
+func (p *Pipeline) continueContext(prep turnPrep, prefix store.ChatMessage) ([]store.ChatMessage, error) {
+	messages, err := p.buildContext(prep.registry, prep.settings, prep.activePath, prep.compRow, prep.vars)
+	if err != nil {
+		return nil, err
+	}
+	if last := len(messages) - 1; last >= 0 && messages[last].ID == prefix.ID {
+		messages = messages[:last]
+	}
+	return messages, nil
 }
 
 func (p *Pipeline) continueResponse(ctx context.Context, identity registry.Identity, messages []store.ChatMessage, prefix store.ChatMessage, onDelta func(StreamEvent)) (store.ChatMessage, error) {
@@ -824,6 +840,9 @@ func (p *Pipeline) Regenerate(ctx context.Context, sessionID uint, opts TurnOpti
 func compressionForRegenerate(compRow *store.Compression, pathUpToUser []store.ChatMessage) *store.Compression {
 	if compRow == nil || len(pathUpToUser) == 0 {
 		return compRow
+	}
+	if compRow.KeepsEarlier || len(compRow.Earlier) > 0 {
+		return segmentsForRegenerate(compRow, pathUpToUser)
 	}
 	// IDs identify rows, not chronology: incoming hooks may insert ancestors
 	// after a durable input already has an ID. Only path position establishes
@@ -1001,18 +1020,21 @@ func (p *Pipeline) buildContextParts(reg *registry.Registry, settings store.Sess
 		return static, out, nil
 	}
 
-	var unpacked []transform.Message
-	if err := json.Unmarshal(compRow.Messages, &unpacked); err != nil {
-		return nil, nil, fmt.Errorf("chat: unpack compression %d: %w", compRow.ID, err)
+	segments, err := compRow.Segments()
+	if err != nil {
+		return nil, nil, fmt.Errorf("chat: %w", err)
 	}
-	for _, m := range unpacked {
-		out = append(out, store.ChatMessage{Role: m.Role, Content: m.Content})
+	history, err := condensedHistory(activePath, segments)
+	if err != nil {
+		return nil, nil, err
 	}
-
-	// A checkpoint boundary covers a path prefix, regardless of insertion IDs.
-	// A zero/absent boundary covers none of this path; retain the raw history.
-	split, _ := compressionSplitIndex(activePath, compRow.LastMessageID)
-	out = append(out, activePath[split:]...)
+	for _, m := range history {
+		if m.summary {
+			// Replayed summaries are not rows; never expose a covered ID.
+			m.message.ID = 0
+		}
+		out = append(out, m.message)
+	}
 	return static, out, nil
 }
 
@@ -1163,13 +1185,20 @@ func (p *Pipeline) compactHistory(ctx context.Context, sess store.Session, ident
 	// Compress only history not already covered by a previous compression.
 	// The prior checkpoint is merged into the new one, so repeated
 	// compressions never accumulate blocks.
-	split, priorApplies := 0, false
+	// Summaries of later ranges are ordinary input: a new checkpoint always
+	// covers the path from its start, so none may stay in the raw tail.
+	var prior []transform.Message
+	toCompress, lastSummary := activePath, -1
+	priorApplies := false
 	if compRow != nil {
-		if index, ok := compressionSplitIndex(activePath, compRow.LastMessageID); ok {
-			split, priorApplies = index, true
+		if _, ok := compressionSplitIndex(activePath, compRow.LastMessageID); ok {
+			priorApplies = true
+			var err error
+			if prior, toCompress, lastSummary, err = splitPriorCheckpoint(activePath, compRow); err != nil {
+				return compactionResult{}, err
+			}
 		}
 	}
-	toCompress := activePath[split:]
 	if len(toCompress) == 0 {
 		result.Reason = "the latest compaction already covers all history"
 		return result, nil
@@ -1212,6 +1241,7 @@ func (p *Pipeline) compactHistory(ctx context.Context, sess store.Session, ident
 			tailStart = next
 		}
 	}
+	tailStart = max(tailStart, lastSummary+1)
 	older, tail := toCompress[:tailStart], toCompress[tailStart:]
 	if len(older) == 0 {
 		result.Reason = "there is no older history beyond the retained tail"
@@ -1226,32 +1256,11 @@ func (p *Pipeline) compactHistory(ctx context.Context, sess store.Session, ident
 		return result, nil
 	}
 
-	var prior []transform.Message
 	priorLength := 0
-	if priorApplies {
-		if err := json.Unmarshal(compRow.Messages, &prior); err != nil {
-			return compactionResult{}, fmt.Errorf("chat: unpack compression %d: %w", compRow.ID, err)
-		}
-		for _, m := range prior {
-			priorLength += transform.EstimateLength(m.Content)
-		}
+	for _, m := range prior {
+		priorLength += transform.EstimateLength(m.Content)
 	}
-
-	input := make([]transform.CompressMessage, len(older))
-	summarizableUnits := 0
-	for i, m := range older {
-		visual := messageImageUsage(m)
-		input[i] = transform.CompressMessage{
-			ImageUnits: visual.units,
-			ImageCount: visual.count,
-			Role:       m.Role,
-			Content:    m.Content,
-			ToolCalls:  string(m.ToolCalls),
-			ToolCallID: m.ToolCallID,
-			Reasoning:  m.ReasoningContent,
-		}
-		summarizableUnits += transform.EstimateLength(m.Content) + transform.EstimateLength(string(m.ToolCalls))
-	}
+	input, summarizableUnits := compressInput(older)
 
 	// The checkpoint replaces the prior checkpoint and this span together, so
 	// target one third of their combined size. The target counts only what the
@@ -1261,12 +1270,16 @@ func (p *Pipeline) compactHistory(ctx context.Context, sess store.Session, ident
 	if imageUsageOf(older).count > 0 {
 		target = max(target, 256)
 	}
-	checkpoint, err := transform.Compress(ctx, p.llm, prior, input, target)
+	checkpoint, err := transform.Compress(ctx, p.llm, transform.CompressAll, prior, input, target, identity.ContextWindowTokens)
 	if errors.Is(err, transform.ErrCompressionNotSmaller) {
 		// The model could not beat the history it would replace. Keep the
 		// turn uncompressed rather than aborting; the auto trigger fires at
 		// 80% of the window, so the request still fits.
-		result.Reason = "the model returned a checkpoint that does not shrink the history"
+		result.Reason = reasonNotSmaller
+		return result, nil
+	}
+	if errors.Is(err, transform.ErrCompressionTruncated) {
+		result.Reason = reasonTruncated
 		return result, nil
 	}
 	if err != nil {
@@ -1276,7 +1289,7 @@ func (p *Pipeline) compactHistory(ctx context.Context, sess store.Session, ident
 	}
 
 	firstMessageID := activePath[0].ID
-	if priorApplies && compRow.FirstMessageID != 0 {
+	if priorApplies && !compRow.KeepsEarlier && compRow.FirstMessageID != 0 {
 		firstMessageID = compRow.FirstMessageID
 	}
 	sequenceJSON, err := json.Marshal([]transform.Message{checkpoint})

@@ -173,60 +173,34 @@ var (
 	// ErrCompressionNotSmaller reports a checkpoint that does not shrink the
 	// history it would replace. Callers may keep the uncompressed context.
 	ErrCompressionNotSmaller = errors.New("transform: compress: checkpoint does not shrink input")
+	// ErrCompressionTruncated reports a summary cut off before its closing
+	// tag. Callers may keep the uncompressed context, as with NotSmaller.
+	ErrCompressionTruncated = errors.New("transform: compress: summary was cut off")
 )
-
-// compressionSystemPrompt instructs the model to produce a structured
-// checkpoint that a resumed model can continue from.
-const compressionSystemPrompt = `You are now acting as a compaction engine for this AI coding assistant. Condense the conversation provided below into a structured checkpoint that lets another model resume the work with no loss of essential context.
-
-Output EXACTLY the Markdown structure below: keep every section, in order. Use terse bullets, not prose paragraphs. Write "(none)" for an empty section - never drop a section.
-
-## Primary Request and Intent
-- [the user's original and evolving goals; quote verbatim where the exact wording matters]
-
-## Key Technical Concepts
-- [technologies, frameworks, patterns, and conventions in play]
-
-## Files and Code
-- [exact path: why it matters, key changes or snippets]
-
-## Errors and Fixes
-- [error: how it was resolved, plus any related user feedback]
-
-## Pending Jobs
-- [explicitly requested work not yet completed]
-
-## Current Work
-- [precisely what was in progress at this checkpoint]
-
-## Next Step
-- [the single next action, directly in line with the most recent request, or "(none)"]
-
-## Critical Context
-- [decisions and their rationale, constraints, user preferences, open questions, data needed to continue]
-
-Rules:
-- Write concise English engineering prose. Preserve exact file paths, commands, error strings, identifiers, numeric values, function signatures, and syntax fragments.
-- Capture user feedback and explicit instructions faithfully, especially corrections.
-- Do NOT mention this summarization request or that the context was compacted.
-- Output only the checkpoint text: no code fences, preambles, or commentary, and no <compacted-summary> tags; the caller adds them.
-- The user prompt may include a PRIOR checkpoint. Do not copy it forward verbatim: preserve still-true facts, drop stale ones, and merge newer information into a single consolidated summary under the same structure.`
 
 // Compress asks the model to condense prior and messages into one checkpoint
 // targeting approximately expectedLength estimated units (see EstimateLength).
 // prior is the checkpoint being replaced; messages are the newly covered
-// history. It returns one replacement user message framed with
-// checkpointPreamble and <compacted-summary> tags. An empty model response
-// yields ErrCompressionEmpty, and a checkpoint no smaller than prior+messages
-// yields ErrCompressionNotSmaller; other failures come from the LLM call.
-// Callers must treat failures exactly like /stop and leave session state
-// as-is, except that ErrCompressionNotSmaller may be skipped harmlessly.
-func Compress(ctx context.Context, client *llm.Client, prior []Message, messages []CompressMessage, expectedLength int) (Message, error) {
+// history; scope selects the prompt. It returns one replacement user message
+// framed with checkpointPreamble and <compacted-summary> tags. An empty model
+// response yields ErrCompressionEmpty, a cut-off one ErrCompressionTruncated,
+// and a checkpoint no smaller than prior+messages ErrCompressionNotSmaller;
+// other failures come from the LLM call. Callers must treat failures exactly
+// like /stop and leave session state as-is, except that NotSmaller and
+// Truncated may be skipped harmlessly. A positive windowTokens keeps prompt
+// and output within the context window.
+func Compress(ctx context.Context, client *llm.Client, scope CompressScope, prior []Message, messages []CompressMessage, expectedLength, windowTokens int) (Message, error) {
 	userPrompt := compressionPrompt(prior, messages, expectedLength)
 
-	content, err := client.RawCall(ctx, compressionSystemPrompt, userPrompt, maxOutputTokens(expectedLength))
+	systemPrompt := compressionSystemPrompt(scope)
+	maxTokens := fitOutputTokens(max(maxOutputTokens(expectedLength), compressionMinOutputTokens), windowTokens, systemPrompt, userPrompt)
+	content, err := client.RawCall(ctx, systemPrompt, userPrompt, maxTokens)
 	if err != nil {
 		return Message{}, fmt.Errorf("transform: compress: llm call: %w", err)
+	}
+	content, err = extractSummary(content)
+	if err != nil {
+		return Message{}, err
 	}
 
 	// This text is persisted in the compression row.
@@ -260,7 +234,7 @@ func compressionPrompt(prior []Message, messages []CompressMessage, expectedLeng
 	var b strings.Builder
 	fmt.Fprintf(&b, "Target length (estimated units): %d\n\n", expectedLength)
 	if len(prior) > 0 {
-		b.WriteString("Prior checkpoint to merge (may be empty):\n")
+		b.WriteString("Prior checkpoint to merge:\n")
 		for _, m := range prior {
 			writeTranscriptMessage(&b, CompressMessage{Role: m.Role, Content: m.Content})
 		}
@@ -269,6 +243,7 @@ func compressionPrompt(prior []Message, messages []CompressMessage, expectedLeng
 	for _, m := range messages {
 		writeTranscriptMessage(&b, m)
 	}
+	b.WriteString(compressionReminder)
 	return b.String()
 }
 
@@ -424,4 +399,20 @@ func maxOutputTokens(expectedLength int) int {
 		return minTokens
 	}
 	return tokens
+}
+
+// fitOutputTokens lowers requested to what the prompts leave free in the
+// context window, since providers reject input plus output above it. The
+// margin covers framing and the error of EstimateLength. No window means no
+// limit.
+func fitOutputTokens(requested, windowTokens int, prompts ...string) int {
+	const minTokens = 512
+	if windowTokens <= 0 {
+		return requested
+	}
+	room := windowTokens - windowTokens/20
+	for _, prompt := range prompts {
+		room -= EstimateLength(prompt)
+	}
+	return min(requested, max(room, minTokens))
 }

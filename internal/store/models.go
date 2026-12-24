@@ -4,6 +4,8 @@
 package store
 
 import (
+	"encoding/json"
+	"fmt"
 	"time"
 
 	"gorm.io/datatypes"
@@ -46,6 +48,8 @@ const (
 	ChatRunRegenerate     ChatRunKind = "regenerate"
 	ChatRunContinue       ChatRunKind = "continue"
 	ChatRunSubagentResume ChatRunKind = "subagent_resume"
+	ChatRunSummarize      ChatRunKind = "summarize"
+	ChatRunGoalContinue   ChatRunKind = "goal_continue"
 )
 
 // ChatRunSnapshot is the terminal aggregate retained for quick inspection.
@@ -358,7 +362,59 @@ type Compression struct {
 	// replay through buildContext.
 	Messages datatypes.JSON `gorm:"type:jsonb"`
 
+	// KeepsEarlier marks a "summarize from here" row: messages before
+	// FirstMessageID stay in context. Other rows cover the path from its
+	// start, whatever FirstMessageID says.
+	KeepsEarlier bool `gorm:"not null;default:false"`
+	// Earlier holds the summaries, oldest first, that still replace parts of
+	// the path before this row's own range, as a JSON []CompressionSegment.
+	Earlier datatypes.JSON `gorm:"type:jsonb"`
+
 	CreatedAt time.Time
+}
+
+// CompressionSegment replaces one contiguous span of a path with a summary.
+// A zero FirstMessageID means the span begins at the start of the path.
+type CompressionSegment struct {
+	FirstMessageID uint           `json:"first_message_id"`
+	LastMessageID  uint           `json:"last_message_id"`
+	Messages       datatypes.JSON `json:"messages"`
+}
+
+// Segments returns every span the row replaces, in path order.
+func (c Compression) Segments() ([]CompressionSegment, error) {
+	var segments []CompressionSegment
+	if len(c.Earlier) > 0 {
+		if err := json.Unmarshal(c.Earlier, &segments); err != nil {
+			return nil, fmt.Errorf("store: decode earlier summaries of compression %d: %w", c.ID, err)
+		}
+	}
+	own := CompressionSegment{LastMessageID: c.LastMessageID, Messages: c.Messages}
+	if c.KeepsEarlier {
+		own.FirstMessageID = c.FirstMessageID
+	}
+	return append(segments, own), nil
+}
+
+// CompressionFromSegments builds the unsaved row that represents segments,
+// or nil when there are none.
+func CompressionFromSegments(sessionID uint, segments []CompressionSegment) (*Compression, error) {
+	if len(segments) == 0 {
+		return nil, nil
+	}
+	own := segments[len(segments)-1]
+	row := &Compression{
+		SessionID: sessionID, FirstMessageID: own.FirstMessageID, LastMessageID: own.LastMessageID,
+		Messages: own.Messages, KeepsEarlier: own.FirstMessageID != 0,
+	}
+	if len(segments) > 1 {
+		encoded, err := json.Marshal(segments[:len(segments)-1])
+		if err != nil {
+			return nil, fmt.Errorf("store: encode earlier summaries: %w", err)
+		}
+		row.Earlier = encoded
+	}
+	return row, nil
 }
 
 // Project is a named, on-disk folder the Agent may create (gated behind an
@@ -374,6 +430,37 @@ type Project struct {
 	AvailableConciergeList []string `json:"available_concierge_list" gorm:"serializer:json;type:jsonb"`
 
 	CreatedAt time.Time
+}
+
+// GoalStatus is the lifecycle state of a session goal.
+type GoalStatus string
+
+const (
+	// GoalActive is judged after every turn.
+	GoalActive GoalStatus = "active"
+	// GoalPaused waits for the user's next message.
+	GoalPaused GoalStatus = "paused"
+	// GoalMet, GoalUnfinished (its own limit ended it) and GoalImpossible are
+	// final and kept only so the outcome can be shown.
+	GoalMet        GoalStatus = "met"
+	GoalUnfinished GoalStatus = "unfinished"
+	GoalImpossible GoalStatus = "impossible"
+)
+
+// SessionGoal is the condition a session works toward. A session has at most
+// one; setting a new goal replaces the row, so ID identifies one goal.
+type SessionGoal struct {
+	ID        uint       `gorm:"primaryKey;autoIncrement" json:"id"`
+	SessionID uint       `gorm:"not null;uniqueIndex" json:"session_id"`
+	Condition string     `gorm:"type:text;not null" json:"condition"`
+	Status    GoalStatus `gorm:"size:32;not null;index" json:"status"`
+	// Turns counts completed turns since the goal was set; AutoTurns counts
+	// the automatic ones since the user's last message.
+	Turns     int       `gorm:"not null;default:0" json:"turns"`
+	AutoTurns int       `gorm:"not null;default:0" json:"auto_turns"`
+	Reason    string    `gorm:"type:text" json:"reason"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // PluginState is a generic per-session, per-plugin key-value store, so any

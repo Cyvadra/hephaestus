@@ -200,7 +200,7 @@ func TestCompress(t *testing.T) {
 		{Role: "user", Content: strings.Repeat("old context ", 200)},
 		{Role: "assistant", Content: strings.Repeat("assistant reply ", 200)},
 	}
-	out, err := Compress(context.Background(), client, nil, messages, 10)
+	out, err := Compress(context.Background(), client, CompressAll, nil, messages, 10, 0)
 	if err != nil {
 		t.Fatalf("Compress() error = %v", err)
 	}
@@ -229,7 +229,7 @@ func TestCompressMergesPriorCheckpoint(t *testing.T) {
 	prior := []Message{{Role: "user", Content: "PRIOR-CHECKPOINT-TEXT"}}
 	messages := []CompressMessage{{Role: "user", Content: strings.Repeat("new history ", 200)}}
 
-	out, err := Compress(context.Background(), client, prior, messages, 100)
+	out, err := Compress(context.Background(), client, CompressAll, prior, messages, 100, 0)
 	if err != nil {
 		t.Fatalf("Compress() error = %v", err)
 	}
@@ -252,7 +252,7 @@ func TestCompressIncludesToolCalls(t *testing.T) {
 		{Role: "tool", Content: strings.Repeat("tool output ", 100), ToolCallID: "call-1"},
 	}
 
-	if _, err := Compress(context.Background(), client, nil, messages, 100); err != nil {
+	if _, err := Compress(context.Background(), client, CompressAll, nil, messages, 100, 0); err != nil {
 		t.Fatalf("Compress() error = %v", err)
 	}
 
@@ -277,7 +277,7 @@ func TestCompressImageShrinkBudget(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, _ := compressClient(t, tc.response)
-			_, err := Compress(context.Background(), client, nil, []CompressMessage{{Role: "tool", Content: "x", ImageUnits: tc.images, ImageCount: 1}}, 256)
+			_, err := Compress(context.Background(), client, CompressAll, nil, []CompressMessage{{Role: "tool", Content: "x", ImageUnits: tc.images, ImageCount: 1}}, 256, 0)
 			if tc.wantError && !errors.Is(err, ErrCompressionNotSmaller) {
 				t.Fatalf("error = %v", err)
 			}
@@ -291,7 +291,7 @@ func TestCompressImageShrinkBudget(t *testing.T) {
 func TestCompressRejectsEmptyOutput(t *testing.T) {
 	client, _ := compressClient(t, "   ")
 	messages := []CompressMessage{{Role: "user", Content: strings.Repeat("history ", 200)}}
-	if _, err := Compress(context.Background(), client, nil, messages, 10); !errors.Is(err, ErrCompressionEmpty) {
+	if _, err := Compress(context.Background(), client, CompressAll, nil, messages, 10, 0); !errors.Is(err, ErrCompressionEmpty) {
 		t.Fatalf("Compress() error = %v, want ErrCompressionEmpty", err)
 	}
 }
@@ -299,7 +299,7 @@ func TestCompressRejectsEmptyOutput(t *testing.T) {
 func TestCompressRejectsNonShrinkingOutput(t *testing.T) {
 	client, _ := compressClient(t, strings.Repeat("oversized checkpoint ", 100))
 	messages := []CompressMessage{{Role: "user", Content: "x"}}
-	if _, err := Compress(context.Background(), client, nil, messages, 10); !errors.Is(err, ErrCompressionNotSmaller) {
+	if _, err := Compress(context.Background(), client, CompressAll, nil, messages, 10, 0); !errors.Is(err, ErrCompressionNotSmaller) {
 		t.Fatalf("Compress() error = %v, want ErrCompressionNotSmaller", err)
 	}
 }
@@ -313,7 +313,7 @@ func TestCompressCountsReasoningInShrinkBaseline(t *testing.T) {
 		Content:   "x",
 		Reasoning: strings.Repeat("r", 4000),
 	}}
-	if _, err := Compress(context.Background(), client, nil, messages, 10); err != nil {
+	if _, err := Compress(context.Background(), client, CompressAll, nil, messages, 10, 0); err != nil {
 		t.Fatalf("Compress() error = %v, want the checkpoint accepted because it shrinks the replaced reasoning", err)
 	}
 
@@ -326,12 +326,49 @@ func TestCompressCountsReasoningInShrinkBaseline(t *testing.T) {
 func TestCompressStripsNulBytes(t *testing.T) {
 	client, _ := compressClient(t, "checkpoint\x00text")
 	messages := []CompressMessage{{Role: "user", Content: strings.Repeat("history ", 200)}}
-	out, err := Compress(context.Background(), client, nil, messages, 10)
+	out, err := Compress(context.Background(), client, CompressAll, nil, messages, 10, 0)
 	if err != nil {
 		t.Fatalf("Compress() error = %v", err)
 	}
 	if strings.Contains(out.Content, "\x00") {
 		t.Fatalf("checkpoint contains a NUL byte: %q", out.Content)
+	}
+}
+
+func TestCompressExtractsSummaryBlock(t *testing.T) {
+	messages := []CompressMessage{{Role: "user", Content: strings.Repeat("history ", 400)}}
+	client, _ := compressClient(t, "Sure.\n<summary>\n1. Primary: ship it\n</summary>\ntrailing")
+	out, err := Compress(context.Background(), client, CompressAll, nil, messages, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := checkpointPreamble + "\n\n<compacted-summary>\n1. Primary: ship it\n</compacted-summary>"; out.Content != want {
+		t.Fatalf("checkpoint = %q, want %q", out.Content, want)
+	}
+
+	client, _ = compressClient(t, "<summary>\n1. Primary: ship")
+	if _, err := Compress(context.Background(), client, CompressAll, nil, messages, 10, 0); !errors.Is(err, ErrCompressionTruncated) {
+		t.Fatalf("Compress() error = %v, want ErrCompressionTruncated", err)
+	}
+	client, _ = compressClient(t, "<summary> </summary>")
+	if _, err := Compress(context.Background(), client, CompressAll, nil, messages, 10, 0); !errors.Is(err, ErrCompressionEmpty) {
+		t.Fatalf("Compress() error = %v, want ErrCompressionEmpty", err)
+	}
+}
+
+func TestCompressScopesSelectPrompts(t *testing.T) {
+	for scope, want := range map[CompressScope]string{
+		CompressAll:  "summary of the conversation provided below, paying close attention",
+		CompressFrom: "RECENT portion of a conversation",
+		CompressUpTo: "newer messages that build on this context will follow",
+	} {
+		client, bodyCh := compressClient(t, "<summary>ok</summary>")
+		if _, err := Compress(context.Background(), client, scope, nil, []CompressMessage{{Role: "user", Content: strings.Repeat("history ", 400)}}, 10, 0); err != nil {
+			t.Fatal(err)
+		}
+		if body := <-bodyCh; !strings.Contains(body, want) {
+			t.Errorf("scope %d: request lacks %q", scope, want)
+		}
 	}
 }
 

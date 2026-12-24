@@ -16,7 +16,9 @@ import (
 //  2. CompressionID set, its LastMessageID off the active path (branch
 //     switch) -> look up the most recent Compression for this session whose
 //     LastMessageID *is* on the active path; adopt it, or clear the
-//     session's compression pointers if none exists.
+//     session's compression pointers if none exists. A row that also holds
+//     earlier summaries is cut back to those still on the path, so
+//     regenerating inside its last range does not lose them.
 //  3. CompressionID unset -> no pointer to validate, but still look up the
 //     most recent Compression whose LastMessageID is on the active path and
 //     adopt it. This is how switching back to a branch re-adopts compression
@@ -73,7 +75,14 @@ func (s *Service) resolveCompression(sess store.Session, activePath []store.Chat
 		if err := s.db.First(&comp, *sess.CompressionID).Error; err != nil {
 			return nil, false, fmt.Errorf("session: load cached compression %d: %w", *sess.CompressionID, err)
 		}
-		return &comp, false, nil
+		// The pointer may name a row cut back to its earlier summaries.
+		applied, _, err := compressionOnPath(comp, activePath)
+		if err != nil {
+			return nil, false, err
+		}
+		if applied != nil {
+			return applied, false, nil
+		}
 	}
 
 	// Cache miss: the active path changed (branch switch), or an earlier
@@ -93,30 +102,88 @@ func (s *Service) resolveCompression(sess store.Session, activePath []store.Chat
 		return nil, false, fmt.Errorf("session: query compressions for session %d: %w", sess.ID, err)
 	}
 
-	if len(candidates) == 0 {
-		// Only a stale pointer needs clearing; nil pointers are already clear.
-		return nil, sess.CompressionID != nil, nil
+	var best *store.Compression
+	bestEnd := 0
+	if len(candidates) > 0 {
+		best = &candidates[0]
+		_, end, err := compressionOnPath(*best, activePath)
+		if err != nil {
+			return nil, false, err
+		}
+		bestEnd = end
 	}
-	return &candidates[0], true, nil
+	// A row whose own range left the path may still hold earlier summaries on
+	// it. Prefer one only when it is newer and covers more.
+	var partial []store.Compression
+	query := s.db.Where("session_id = ? AND earlier IS NOT NULL", sess.ID)
+	if best != nil {
+		query = query.Where("id > ?", best.ID)
+	}
+	if err := query.Order("id DESC").Find(&partial).Error; err != nil {
+		return nil, false, fmt.Errorf("session: query earlier summaries for session %d: %w", sess.ID, err)
+	}
+	for _, row := range partial {
+		applied, end, err := compressionOnPath(row, activePath)
+		if err != nil {
+			return nil, false, err
+		}
+		if applied != nil && end > bestEnd {
+			best = applied
+			break
+		}
+	}
+	// Only a stale pointer needs clearing; nil pointers are already clear.
+	return best, best != nil || sess.CompressionID != nil, nil
+}
+
+// compressionOnPath drops the newest summaries of row until the last one ends
+// on path, and returns the remaining row with the number of path messages up
+// to that end. It returns nil when no summary is left. The result keeps the
+// row's identity, so session pointers can refer to it.
+func compressionOnPath(row store.Compression, path []store.ChatMessage) (*store.Compression, int, error) {
+	position := make(map[uint]int, len(path))
+	for i, m := range path {
+		position[m.ID] = i + 1
+	}
+	if end := position[row.LastMessageID]; end > 0 {
+		return &row, end, nil
+	}
+	segments, err := row.Segments()
+	if err != nil {
+		return nil, 0, fmt.Errorf("session: %w", err)
+	}
+	for len(segments) > 0 && position[segments[len(segments)-1].LastMessageID] == 0 {
+		segments = segments[:len(segments)-1]
+	}
+	applied, err := store.CompressionFromSegments(row.SessionID, segments)
+	if err != nil || applied == nil {
+		return nil, 0, err
+	}
+	applied.ID, applied.CreatedAt = row.ID, row.CreatedAt
+	return applied, position[applied.LastMessageID], nil
 }
 
 // StoreCompression creates a cache row and immediately makes it the
 // session's active compression cache. Compression survives a later failed
 // turn because it covers only already-persisted chat history.
 func (s *Service) StoreCompression(sessionID, firstMessageID, lastMessageID uint, messages datatypes.JSON) (*store.Compression, error) {
-	row := &store.Compression{
+	return s.StoreCompressionRow(&store.Compression{
 		SessionID:      sessionID,
 		FirstMessageID: firstMessageID,
 		LastMessageID:  lastMessageID,
 		Messages:       messages,
-	}
+	})
+}
+
+// StoreCompressionRow is StoreCompression for a row built by the caller.
+func (s *Service) StoreCompressionRow(row *store.Compression) (*store.Compression, error) {
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(row).Error; err != nil {
 			return fmt.Errorf("session: create compression: %w", err)
 		}
-		if err := tx.Model(&store.Session{}).Where("id = ?", sessionID).Updates(map[string]any{
+		if err := tx.Model(&store.Session{}).Where("id = ?", row.SessionID).Updates(map[string]any{
 			"compression_id":              row.ID,
-			"compression_last_message_id": lastMessageID,
+			"compression_last_message_id": row.LastMessageID,
 		}).Error; err != nil {
 			return fmt.Errorf("session: set compression pointers: %w", err)
 		}
