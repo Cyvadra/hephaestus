@@ -435,9 +435,18 @@ func TestIntegration_WorkflowRunStreamsProgressEvents(t *testing.T) {
 		t.Fatalf("Subscribe: %v", err)
 	}
 	defer sub.Close()
-	close(hold) // let execution proceed now that we are subscribed
 
 	var sawRunning, sawStep, sawDelta, sawDone bool
+	// The executor may publish "running" before we subscribe. Like the SSE
+	// handler, read a snapshot after subscribing: either it is already running,
+	// or the event is still to come.
+	snapshot, _, err := svc.Get(run.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	sawRunning = snapshot.Status == store.WorkflowRunRunning
+	close(hold) // let execution proceed now that we are subscribed
+
 	deadline := time.After(5 * time.Second)
 loop:
 	for {
