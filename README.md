@@ -94,7 +94,7 @@ A Project groups sessions, uploaded files, and a working directory. Within contr
 ### Prerequisites
 
 - macOS or Linux
-- Go 1.26.11 or newer (the version in `go.mod`)
+- Go 1.26.12 or newer (the version in `go.mod`)
 - Node.js 22 or newer, with npm
 - At least one model provider: the DeepSeek API, an OpenAI-compatible local model server, or an Anthropic Messages API server
 - For the managed install: [PM2](https://pm2.keymetrics.io/), `nc`, `curl`, and `flock`

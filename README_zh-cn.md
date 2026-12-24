@@ -103,7 +103,7 @@ Project 将会话、上传文件和工作目录组织在一起。模型可以在
 
 ### 前置条件
 
-- Go 1.26.11 或更高（以 `go.mod` 为准）
+- Go 1.26.12 或更高（以 `go.mod` 为准）
 - Node.js 22 或更高，以及 npm
 - SQLite 或 PostgreSQL
 - 至少一个可用模型提供方：DeepSeek API、OpenAI 兼容的本地模型服务，或 Anthropic Messages API 服务
