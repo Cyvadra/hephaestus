@@ -372,7 +372,7 @@ func (s *Server) putSteering(c *gin.Context) {
 			notFound(c, "no active chat run")
 			return
 		}
-		if errors.Is(err, chatrun.ErrRunFinished) || strings.Contains(err.Error(), "already claimed") {
+		if errors.Is(err, chatrun.ErrRunFinished) || errors.Is(err, chatrun.ErrNotSteerable) || strings.Contains(err.Error(), "already claimed") {
 			c.JSON(http.StatusConflict, errorResponse{Error: err.Error()})
 			return
 		}
@@ -564,7 +564,7 @@ func (s *Server) prepareMessageRunFromRequest(c *gin.Context, text string, req s
 			req.Text, req.accept = result.StartText, result.StartAccept
 			return sessionID, req, nil, true, map[string]any{"text": req.Text, "options": req}
 		} else if result.Edit == nil {
-			c.JSON(http.StatusOK, sendMessageResponse{CommandResponse: result.Response, SessionTarget: result.SessionTarget, ReplayedMessages: result.ReplayedMessages})
+			c.JSON(http.StatusOK, sendMessageResponse{CommandResponse: result.Response, Summary: result.Summary, SessionTarget: result.SessionTarget, ReplayedMessages: result.ReplayedMessages})
 		} else {
 			req.Text = result.Edit.Text
 			req.ActiveLeafMessageID = result.Edit.ParentLeafID

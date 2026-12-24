@@ -19,6 +19,8 @@ interface Props {
   pendingSteering: string | null
   onCancelSteering: () => void
   disabled: boolean
+  /** Keeps typed text in the box while the run cannot take it; /stop still sends. */
+  sendBlocked?: boolean
   files: File[]
   onFilesChange: (files: File[]) => void
   generationOptions: GenerationOptions
@@ -55,7 +57,7 @@ function getStoredSendShortcut(): SendShortcut {
   return sendShortcutChoices.includes(stored as SendShortcut) ? stored as SendShortcut : 'enter'
 }
 
-export default function Composer({ focusKey, onSend, commandHelp, commandHelpLoading, commandHelpFailed, onCommandHelpRequest, onStop, steeringMode, onSteeringModeChange, pendingSteering, onCancelSteering, disabled, files, onFilesChange, generationOptions, webSearchAvailable, onReasoningEffortChange, onWebSearchToggle, toolGroups, activeToolGroups, onToolGroupToggle, plugins = [], pluginDescriptions = {}, activePlugins = [], onPluginToggle, authorizationMode, onAuthorizationModeChange, steeringOnly = false }: Props) {
+export default function Composer({ focusKey, onSend, commandHelp, commandHelpLoading, commandHelpFailed, onCommandHelpRequest, onStop, steeringMode, onSteeringModeChange, pendingSteering, onCancelSteering, disabled, files, onFilesChange, generationOptions, webSearchAvailable, onReasoningEffortChange, onWebSearchToggle, toolGroups, activeToolGroups, onToolGroupToggle, plugins = [], pluginDescriptions = {}, activePlugins = [], onPluginToggle, authorizationMode, onAuthorizationModeChange, steeringOnly = false, sendBlocked = false }: Props) {
   const { t } = useTranslation()
   const [text, setText] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -69,6 +71,7 @@ export default function Composer({ focusKey, onSend, commandHelp, commandHelpLoa
 
   const isCommand = !steeringOnly && text.trimStart().startsWith('/')
   const controlsDisabled = disabled || isCommand
+  const canSend = text.trim() !== '' && (!sendBlocked || text.trim() === '/stop')
   const reasoningLabel = reasoningChoices.includes(generationOptions.reasoningEffort)
     ? t(`chat.reasoning.${generationOptions.reasoningEffort}`)
     : t('chat.reasoning.unavailable')
@@ -134,7 +137,7 @@ export default function Composer({ focusKey, onSend, commandHelp, commandHelpLoa
 
   const submit = () => {
     const t = text.trim()
-    if (!t) return
+    if (!canSend) return
     onSend(t, files)
     setText('')
     onFilesChange([])
@@ -348,7 +351,7 @@ export default function Composer({ focusKey, onSend, commandHelp, commandHelpLoa
                     </button>
                   </div>
                   )}
-                  <button type="button" onClick={submit} disabled={!text.trim()} className="composer-send-btn composer-send-icon-btn" aria-label={t('chat.compose.send')} title={t('chat.compose.send')}>
+                  <button type="button" onClick={submit} disabled={!canSend} className="composer-send-btn composer-send-icon-btn" aria-label={t('chat.compose.send')} title={t('chat.compose.send')}>
                     <ArrowUp aria-hidden="true" size={18} strokeWidth={2.5} />
                   </button>
                   <button type="button" onClick={onStop} className="composer-stop-btn">
@@ -370,7 +373,7 @@ export default function Composer({ focusKey, onSend, commandHelp, commandHelpLoa
                   <button
                     type="button"
                     onClick={submit}
-                    disabled={!text.trim()}
+                    disabled={!canSend}
                     className="composer-send-btn composer-send-icon-btn"
                     aria-label={t('chat.compose.send')}
                     title={t('chat.compose.send')}

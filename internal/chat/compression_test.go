@@ -528,3 +528,17 @@ func userPromptFromChatRequest(t *testing.T, body string) string {
 	t.Fatal("request has no user message")
 	return ""
 }
+
+// A summary of later messages only leaves the earlier history uncompacted.
+func TestCompactHistory_ManualCompactsBesideLaterSummary(t *testing.T) {
+	pipeline, _, sess, _ := compressionFixture(t, "## Critical Context\n- s")
+	activePath := sixMessages(sess.ID)
+	row, err := store.CompressionFromSegments(sess.ID, []store.CompressionSegment{{FirstMessageID: 5, LastMessageID: 6, Messages: []byte(`[{"role":"user","content":"S"}]`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := pipeline.compactHistory(context.Background(), sess, registry.Identity{ContextWindowTokens: 100_000}, activePath, row, 4000, compactionManual)
+	if err != nil || !result.Compacted {
+		t.Fatalf("compactHistory = %+v, %v", result, err)
+	}
+}

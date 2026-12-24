@@ -83,6 +83,10 @@ type CompactResult struct {
 	BeforeUnits int
 	AfterUnits  int
 	Reason      string
+	// Summary is the text of the new summary, without its model-facing framing.
+	Summary string
+	// Fork is the session created by summarizing up to a message.
+	Fork *store.Session
 }
 
 // Message renders the result for a slash-command response.
@@ -1133,7 +1137,19 @@ func (p *Pipeline) Compact(ctx context.Context, sessionID uint) (CompactResult, 
 		BeforeUnits: result.BeforeUnits,
 		AfterUnits:  result.AfterUnits,
 		Reason:      result.Reason,
+		Summary:     transform.CheckpointText(result.checkpoint.Content),
 	}, nil
+}
+
+// coversStart reports whether row condenses path from its first message, unlike
+// a summary of a later range only.
+func coversStart(path []store.ChatMessage, row *store.Compression) bool {
+	if row == nil {
+		return false
+	}
+	segments, err := row.Segments()
+	// An undecodable row is reported where its content is read.
+	return err != nil || segments[0].FirstMessageID == 0 || (len(path) > 0 && segments[0].FirstMessageID == path[0].ID)
 }
 
 // compactHistory applies the compression policy and, when it fires, replaces
@@ -1176,7 +1192,7 @@ func (p *Pipeline) compactHistory(ctx context.Context, sess store.Session, ident
 			result.Reason = "this session has no history to compact"
 			return result, nil
 		}
-		if compRow != nil && !images.pressured() && float64(contextUnits) < compressionManualMinContextRatio*float64(identity.ContextWindowTokens) {
+		if coversStart(activePath, compRow) && !images.pressured() && float64(contextUnits) < compressionManualMinContextRatio*float64(identity.ContextWindowTokens) {
 			result.Reason = fmt.Sprintf("the context is %d estimated units and a recent compaction already covers it", contextUnits)
 			return result, nil
 		}

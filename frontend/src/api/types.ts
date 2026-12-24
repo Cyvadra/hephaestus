@@ -234,6 +234,8 @@ export interface GenerationOptions {
 
 export interface SendMessageResponse {
   command_response?: string
+  /** Text of a summary that this request just created. */
+  summary?: string
   replayed_messages?: ReplayedMessage[]
   session_target?: SessionTarget
   message?: ChatMessage

@@ -364,17 +364,17 @@ func main() {
 	commands.SetRunCanceler(peers.CancelSession)
 	commands.SetSteeringController(peers.PutSteering, peers.CancelSteering)
 	commands.SetGoals(goals)
-	commands.SetCompactor(func(ctx context.Context, sessionID uint) (string, error) {
+	commands.SetCompactor(func(ctx context.Context, sessionID uint) (string, string, error) {
 		if _, err := chatRunSvc.ActiveForSession(sessionID); err == nil {
-			return "", fmt.Errorf("command: a run is active for this session; stop it before compacting")
+			return "", "", fmt.Errorf("command: a run is active for this session; stop it before compacting")
 		} else if !errors.Is(err, chatrun.ErrRunNotFound) {
-			return "", err
+			return "", "", err
 		}
 		result, err := pipeline.Compact(ctx, sessionID)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
-		return result.Message(), nil
+		return result.Message(), result.Summary, nil
 	})
 	commands.SetSideQuestioner(func(ctx context.Context, sessionID uint, question string) (string, error) {
 		return pipeline.SideQuestion(ctx, sessionID, question, nil, false, nil)

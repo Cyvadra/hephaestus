@@ -12,7 +12,8 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 - 由外部 Channel 消息引发的自动轮次（目标续跑、后台完成通知、未送达的转向指令）现会将回复、文件、提问与权限请求发回原会话；其权限请求与普通轮次一样，30 秒未答复即自动批准。
 - 同步接口 `POST /sessions/{id}/messages` 与 `/regenerate` 现以 chat run 执行：会话已有运行中的轮次时返回 409，客户端断开时仍会取消该轮。
 - `GET /sessions/{id}/history` 支持 `active_leaf_message_id`，返回所选分支的总结。
-- 用户消息新增「从此处开始总结」与「总结到此处」（`POST /sessions/{id}/messages/{messageID}/summarize`），仅压缩发送给模型的上下文，完整记录保留。
+- 用户消息新增「从此处开始总结」与「总结到此处」（`POST /sessions/{id}/messages/{messageID}/summarize`），仅压缩发送给模型的上下文。前者在当前会话内进行；后者新建一个截止到该消息之前的会话，原会话不变。
+- `/compact` 与上述总结完成后直接显示摘要全文；外部通道执行 `/compact` 时，摘要作为单独一条消息发送。
 - `/compact` 与自动压缩改用新的九段式摘要提示词；摘要输出被截断时跳过本次压缩，而非保存残缺摘要。
 - **零停机蓝绿部署**：`make deploy` 在空闲槽位启动新版本，经 `HEPHAESTUS_HANDOFF_SOCKET` 移交监听套接字；旧进程排空，继续完成运行中的对话、子 Agent、Workflow 与 Job（上限 `HEPHAESTUS_DRAIN_TIMEOUT_SECONDS`），针对这些运行的请求由新进程转发。新增 `HEPHAESTUS_INSTANCE_SLOT`。
 - 转向（steering）指令持久化：运行结束仍未送达的指令会在后续轮次中交付，进程切换后也能恢复。
@@ -62,6 +63,7 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 
 ### Fixed
 
+- 分叉工具组或插件列表为空的会话后，新会话页面不再崩溃。
 - **Claude Code 会话续跑的若干生命周期问题**：续跑不再继承上一轮的 `bypassPermissions`（未再次声明跳过授权时回落到 `default`）；改变 effort 触发的重启会沿用原会话的模型；并发续跑同一会话时返回「会话忙」，不再中断进行中的回合；CLI 进程与会话存储使用同一个配置目录；首个回合尚未结束的新会话也计入 `MaxSessions`，并在关闭时一并清理。
 - **首次连接空 PostgreSQL 数据库时无法启动**：全文检索索引在创建 `sessions` 表之前建立，报错 `relation "sessions" does not exist`。已有数据库不受影响，因此此前未被发现。
 - **通过界面或 API 修改配置后，重启可能被静态模板静默覆盖**：写回记录时未更新 `updated_at`，而模板同步正是依据「文件是否比记录更新」来决定是否覆盖。

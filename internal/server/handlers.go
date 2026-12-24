@@ -361,10 +361,12 @@ func validateBranchSelection(req sendMessageRequest) error {
 type sendMessageResponse struct {
 	// CommandResponse is set (and never persisted) when Text was a slash command.
 	CommandResponse string `json:"command_response,omitempty"`
+	// Summary is the text of a summary that this request just created.
+	Summary string `json:"summary,omitempty"`
 	// ReplayedMessages are transient history copies produced by /last and /replay.
 	ReplayedMessages []command.ReplayedMessage `json:"replayed_messages,omitempty"`
 	// SessionTarget asks the client to navigate to another existing session.
-	// It is set only by slash commands and does not represent a session write.
+	// It is set by slash commands and by summarizing up to a message, and does not represent a session write.
 	SessionTarget *command.SessionTarget `json:"session_target,omitempty"`
 	// Message is the persisted final assistant ChatMessage for a chat turn.
 	Message *store.ChatMessage `json:"message,omitempty"`
@@ -537,7 +539,7 @@ func (s *Server) prepareMessage(c *gin.Context) (uint, sendMessageRequest, *uplo
 			req.Text, req.accept = result.StartText, result.StartAccept
 			return sessionID, req, nil, true
 		} else {
-			c.JSON(http.StatusOK, sendMessageResponse{CommandResponse: result.Response, SessionTarget: result.SessionTarget, ReplayedMessages: result.ReplayedMessages})
+			c.JSON(http.StatusOK, sendMessageResponse{CommandResponse: result.Response, Summary: result.Summary, SessionTarget: result.SessionTarget, ReplayedMessages: result.ReplayedMessages})
 		}
 		return 0, sendMessageRequest{}, nil, false
 	}

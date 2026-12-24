@@ -301,3 +301,38 @@ func TestResolveCompressionKeepsEarlierSummariesOnPath(t *testing.T) {
 		t.Fatalf("compression = %+v, want row %d", got, wide.ID)
 	}
 }
+
+// Another branch repoints the session at the summary both share; returning must
+// pick up the later summary again.
+func TestResolveCompressionRestoresLaterSummaryAfterBranchSwitch(t *testing.T) {
+	db, sess, messages := compressionFixture(t)
+	svc := New(db)
+	other := store.ChatMessage{SessionID: sess.ID, Role: "user", Content: "other"}
+	if err := db.Create(&other).Error; err != nil {
+		t.Fatal(err)
+	}
+	opening := store.CompressionSegment{LastMessageID: messages[1].ID, Messages: []byte(`[]`)}
+	later := store.CompressionSegment{FirstMessageID: messages[2].ID, LastMessageID: messages[3].ID, Messages: []byte(`[]`)}
+	for _, segments := range [][]store.CompressionSegment{{opening}, {opening, later}} {
+		row, err := store.CompressionFromSegments(sess.ID, segments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.StoreCompressionRow(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	branch := []store.ChatMessage{messages[0], messages[1], other}
+	for _, step := range []struct {
+		path []store.ChatMessage
+		end  uint
+	}{{messages, messages[3].ID}, {branch, messages[1].ID}, {messages, messages[3].ID}} {
+		if err := db.First(&sess, sess.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		comp, err := svc.ResolveCompression(&sess, step.path)
+		if err != nil || comp == nil || comp.LastMessageID != step.end {
+			t.Fatalf("resolved %+v, %v; want coverage up to %d", comp, err, step.end)
+		}
+	}
+}

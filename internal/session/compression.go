@@ -81,7 +81,7 @@ func (s *Service) resolveCompression(sess store.Session, activePath []store.Chat
 			return nil, false, err
 		}
 		if applied != nil {
-			return applied, false, nil
+			return s.newerCoverage(sess.ID, applied, activePath)
 		}
 	}
 
@@ -134,6 +134,31 @@ func (s *Service) resolveCompression(sess store.Session, activePath []store.Chat
 	}
 	// Only a stale pointer needs clearing; nil pointers are already clear.
 	return best, best != nil || sess.CompressionID != nil, nil
+}
+
+// newerCoverage returns cached, or a row stored after it that covers more of
+// path. Another branch can have repointed the session at an older summary of
+// the history both share, which must not hide the later one on return.
+func (s *Service) newerCoverage(sessionID uint, cached *store.Compression, path []store.ChatMessage) (*store.Compression, bool, error) {
+	var newer []store.Compression
+	if err := s.db.Where("session_id = ? AND id > ?", sessionID, cached.ID).Order("id DESC").Find(&newer).Error; err != nil {
+		return nil, false, fmt.Errorf("session: query newer compressions for session %d: %w", sessionID, err)
+	}
+	_, bestEnd, err := compressionOnPath(*cached, path)
+	if err != nil {
+		return nil, false, err
+	}
+	best := cached
+	for _, row := range newer {
+		applied, end, err := compressionOnPath(row, path)
+		if err != nil {
+			return nil, false, err
+		}
+		if applied != nil && end > bestEnd {
+			best, bestEnd = applied, end
+		}
+	}
+	return best, best != cached, nil
 }
 
 // compressionOnPath drops the newest summaries of row until the last one ends

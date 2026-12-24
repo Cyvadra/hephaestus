@@ -75,7 +75,7 @@ func peerFail(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, chatrun.ErrRunNotFound):
 		c.JSON(http.StatusNotFound, PeerError{Error: err.Error(), Code: PeerErrNotFound})
-	case errors.Is(err, chatrun.ErrRunFinished):
+	case errors.Is(err, chatrun.ErrRunFinished), errors.Is(err, chatrun.ErrNotSteerable):
 		c.JSON(http.StatusConflict, PeerError{Error: err.Error(), Code: PeerErrFinished})
 	case errors.Is(err, interaction.ErrNoPending):
 		c.JSON(http.StatusConflict, PeerError{Error: err.Error(), Code: PeerErrInteractionNoPending})

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,4 +113,15 @@ func mustGetSession(t *testing.T, server *Server, id uint) store.Session {
 		t.Fatal(err)
 	}
 	return *sess
+}
+
+func TestCompactResponseCarriesSummary(t *testing.T) {
+	server := newSessionTestServer(t)
+	sess := server.createTestSession(t, `{"concierge":"`+authorizationTestConcierge+`","project":"`+authorizationTestProject+`"}`)
+	server.commands.SetCompactor(func(context.Context, uint) (string, string, error) { return "outcome", "the summary", nil })
+	ctx, recorder := newRunContext(http.MethodPost, "/", `{"text":"/compact"}`, sessionParams(sess.ID))
+	server.sendMessage(ctx)
+	if want := `{"command_response":"outcome","summary":"the summary"}`; recorder.Code != http.StatusOK || recorder.Body.String() != want {
+		t.Fatalf("status %d body %s, want %s", recorder.Code, recorder.Body.String(), want)
+	}
 }

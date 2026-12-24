@@ -11,6 +11,7 @@ import { parseBtwCommand, type BtwAnswer } from '../lib/btw'
 import { summariesByItem } from '../lib/summaries'
 import GoalBar from './GoalBar'
 import SummaryDivider from './SummaryDivider'
+import SummaryResultCard, { type SummaryResult } from './SummaryResultCard'
 import MessageBubble from './MessageBubble'
 import BtwAnswerCard from './BtwAnswerCard'
 import Composer from './Composer'
@@ -194,11 +195,14 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   const [regeneratingMessageId, setRegeneratingMessageId] = useState<number | null>(null)
   const [continuingMessageId, setContinuingMessageId] = useState<number | null>(null)
   const [summarizingMessageId, setSummarizingMessageId] = useState<number | null>(null)
+  // A summary run found already going, after a reload or from another tab.
+  const [attachedSummarize, setAttachedSummarize] = useState(false)
   const [summaries, setSummaries] = useState<HistorySummary[]>([])
   const [goal, setGoal] = useState<SessionGoal | null>(null)
   const [editingMessageId, setEditingMessageId] = useState<number | null>(null)
   const [forking, setForking] = useState(false)
   const [commandResponse, setCommandResponse] = useState<string | null>(null)
+  const [summaryResult, setSummaryResult] = useState<SummaryResult | null>(null)
   const [replayedMessages, setReplayedMessages] = useState<ReplayedMessage[]>([])
   const [commandHelp, setCommandHelp] = useState<string | null>(null)
   const [commandHelpLoading, setCommandHelpLoading] = useState(false)
@@ -312,7 +316,10 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     setRegeneratingMessageId(null)
     setContinuingMessageId(null)
     setSummarizingMessageId(null)
+    setAttachedSummarize(false)
     setSummaries([])
+    // Summarizing up to a message opens the new session with its result.
+    setSummaryResult(result => result?.sessionId === sessionId ? result : null)
     setGoal(null)
     optionsOwnerRef.current = null
     createdSessionRef.current = null
@@ -380,6 +387,13 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
       optionsOwnerRef.current = owner
     }
   }, [])
+
+  const showCommandOutcome = useCallback((data: SendMessageResponse, targetSessionId: number) => {
+    if (data.summary) {
+      setSummaryResult({ sessionId: data.session_target?.id ?? targetSessionId, outcome: data.command_response ?? '', text: data.summary })
+      setStuck(true)
+    } else if (data.command_response) setCommandResponse(data.command_response)
+  }, [setStuck])
 
   // Swaps the streamed reply for the stored one in a single commit: clearing
   // the stream before the history arrives would blank the list and jolt the
@@ -461,6 +475,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         attached = true
         runControlRef.current = { controller: requestController, runId: run.id, stop: false }
         setStreaming(true)
+        setAttachedSummarize(run.kind === 'summarize')
         const steering = await getSteering(resolvedSessionId).catch((cause: unknown) => {
           if (isCurrent()) setError(String(cause))
           return null
@@ -477,7 +492,8 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
           onDone: data => {
             if (!isCurrent()) return
             completedLeafId = data.message?.ID
-            if (data.command_response) setCommandResponse(data.command_response)
+            showCommandOutcome(data, resolvedSessionId)
+            if (data.session_target) onSessionTarget?.(data.session_target)
           },
           onError: setError,
           isCurrent,
@@ -515,7 +531,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
       window.removeEventListener('focus', wake)
       document.removeEventListener('visibilitychange', wake)
     }
-  }, [resolvedSessionId, onSessionUpdated, handleSteeringUpdated, settleStream, loadHistory])
+  }, [resolvedSessionId, onSessionUpdated, handleSteeringUpdated, settleStream, loadHistory, showCommandOutcome])
 
   useEffect(() => {
     void listConcierges(project ?? undefined).then(items => {
@@ -964,6 +980,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     selectedBranchRef.current = false
     if (leafOverride !== undefined) setLocalLeafId(leafId ?? null)
     setCommandResponse(null)
+    setSummaryResult(null)
     setReplayedMessages([])
     setError(null)
     setStreaming(true)
@@ -1043,7 +1060,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         onSessionUpdated,
         onSteeringUpdated: () => handleSteeringUpdated(targetSessionId),
         onDone: async data => {
-          if (data.command_response) setCommandResponse(data.command_response)
+          showCommandOutcome(data, targetSessionId!)
           setReplayedMessages(data.replayed_messages ?? [])
           if (data.session_target) {
 			switchedSession = true
@@ -1074,7 +1091,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         discoveryWakeRef.current?.()
       }
     }
-  }, [clearStreamingPresentation, resolvedSessionId, selectedConcierge, project, localLeafId, loadHistory, onSessionCreated, onSessionUpdated, handleSteeringUpdated, refreshSteering, onSessionTarget, generationOptions, draftToolGroups, draftPlugins, steeringMode, stopActiveRun, streaming, authorizationMode, activeSession, askBtwQuestion, t, setStuck, settleStream])
+  }, [clearStreamingPresentation, resolvedSessionId, selectedConcierge, project, localLeafId, loadHistory, onSessionCreated, onSessionUpdated, handleSteeringUpdated, refreshSteering, onSessionTarget, showCommandOutcome, generationOptions, draftToolGroups, draftPlugins, steeringMode, stopActiveRun, streaming, authorizationMode, activeSession, askBtwQuestion, t, setStuck, settleStream])
 
   const runExistingSessionStream = useCallback(async (
     messageId: number,
@@ -1109,7 +1126,11 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         onDone: async data => {
           if (!isCurrent()) return
           completed = true
-          if (data.command_response) setCommandResponse(data.command_response)
+          showCommandOutcome(data, resolvedSessionId)
+          if (data.session_target) {
+            onSessionTarget?.(data.session_target)
+            return
+          }
           if (await settleStream(resolvedSessionId, epoch, isCurrent, data.message?.ID)) setActiveMessageId(null)
         },
         onError: setError,
@@ -1132,7 +1153,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         discoveryWakeRef.current?.()
       }
     }
-  }, [loadHistory, onSessionUpdated, handleSteeringUpdated, resolvedSessionId, setStuck, settleStream])
+  }, [loadHistory, onSessionTarget, onSessionUpdated, handleSteeringUpdated, resolvedSessionId, setStuck, settleStream, showCommandOutcome])
 
   const handleRegenerate = useCallback(async (messageId: number) => {
     if (resolvedSessionId == null) return
@@ -1155,6 +1176,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   const handleSummarize = useCallback(async (messageId: number, direction: SummarizeDirection) => {
     if (resolvedSessionId == null || streaming) return
     setCommandResponse(null)
+    setSummaryResult(null)
     await runExistingSessionStream(
       messageId,
       (signal, onAccepted) => streamSummarize(resolvedSessionId, messageId, direction, localLeafId, signal, onAccepted),
@@ -1217,7 +1239,11 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         content,
       )
       await loadHistory(resolvedSessionId)
-      if (response.message) setLocalLeafId(response.message.ID)
+      if (response.message) {
+        // Later refreshes of a picked branch must follow the edit.
+        selectedLeafRef.current = response.message.ID
+        setLocalLeafId(response.message.ID)
+      }
     } catch (cause) {
       setError(String(cause))
       throw cause
@@ -1528,6 +1554,9 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         {btwAnswer && (
           <BtwAnswerCard answer={btwAnswer} onDismiss={dismissBtwAnswer} />
         )}
+        {summaryResult && summaryResult.sessionId === resolvedSessionId && (
+          <SummaryResultCard result={summaryResult} onDismiss={() => setSummaryResult(null)} />
+        )}
         {commandResponse && (
           <div className="command-block">{commandResponse}</div>
         )}
@@ -1574,6 +1603,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         commandHelpFailed={commandHelpFailed}
         onCommandHelpRequest={handleCommandHelpRequest}
         disabled={streaming}
+        sendBlocked={streaming && (summarizingMessageId != null || attachedSummarize)}
         onStop={stopActiveRun}
     steeringMode={steeringMode}
     onSteeringModeChange={setSteeringMode}

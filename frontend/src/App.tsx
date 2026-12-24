@@ -181,6 +181,8 @@ export default function App() {
   const handleSessionTarget = useCallback((target: SessionTarget) => {
     setActiveProject(target.project)
     setDraftConcierge(null)
+    // The target may have just been created.
+    setSidebarRefreshKey(v => v + 1)
     navigate(routes.chat(target.project, target.id))
   }, [navigate, setActiveProject])
 

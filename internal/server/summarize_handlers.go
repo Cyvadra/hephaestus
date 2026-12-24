@@ -60,7 +60,7 @@ func (s *Server) historySummaries(sess store.Session, leaf *uint) ([]historySumm
 // summarizeAtMessage godoc
 //
 //	@Summary		Summarize one side of a user message
-//	@Description	Starts a run that condenses the messages before the selected user message ("up_to") or that message and everything after it ("from"). Only the model's context changes; the transcript is kept.
+//	@Description	Starts a run that condenses part of the branch for the model. "up_to" creates a session that ends just before the selected user message, with its history condensed, and leaves this one unchanged; the run's response names it in session_target. "from" condenses the message and everything after it in this session, whose transcript is kept.
 //	@Tags			sessions
 //	@Accept			json
 //	@Produce		json
@@ -116,13 +116,23 @@ func (s *Server) summarizeAtMessage(c *gin.Context) {
 		return
 	}
 
+	project, err := s.projects.Get(sess.ProjectID)
+	if err != nil {
+		internalError(c, err)
+		return
+	}
+
 	request := map[string]any{"message_id": messageID, "direction": req.Direction, "active_leaf_message_id": leaf}
 	run, err := s.chatRuns.Start(sessionID, sess.ProjectID, store.ChatRunSummarize, request, func(ctx context.Context, _ func(chat.StreamEvent)) (*chatrun.Result, error) {
 		result, err := s.pipeline.Summarize(ctx, sessionID, messageID, leaf, req.Direction)
 		if err != nil {
 			return nil, err
 		}
-		return &chatrun.Result{Response: sendMessageResponse{CommandResponse: result.Message()}}, nil
+		response := sendMessageResponse{CommandResponse: result.Message(), Summary: result.Summary}
+		if result.Fork != nil {
+			response.SessionTarget = &command.SessionTarget{ID: result.Fork.ID, ProjectName: project.Name}
+		}
+		return &chatrun.Result{Response: response}, nil
 	})
 	switch {
 	case errors.Is(err, chatrun.ErrRunActive):

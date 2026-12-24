@@ -208,20 +208,34 @@ func TestGoalPausesOnFailureEvaluatorErrorAndDrain(t *testing.T) {
 	}
 	f.waitIdle()
 
+}
+
+func TestDrainingLeavesGoalForLeader(t *testing.T) {
+	f := newFixture(t, verdict(transform.GoalVerdict{OK: true}))
 	f.halted.Store(true)
 	f.set("x")
 	f.run(store.ChatRunMessage, nil)
-	f.waitStatus(store.GoalPaused)
 	f.waitIdle()
-	if f.turns.Load() != 0 || f.checks.Load() != evaluationAttempts {
-		t.Fatal("a draining process kept working on the goal")
+	// The draining process's own reconcile must not claim the check.
+	if err := f.goals.Reconcile(); err != nil {
+		t.Fatal(err)
 	}
+	f.waitStatus(store.GoalActive)
+	if f.checks.Load() != 0 {
+		t.Fatal("a draining process checked the goal")
+	}
+
+	f.halted.Store(false)
+	if err := f.goals.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(store.GoalMet)
 }
 
 // Anything the user does while the evaluator runs must win over its verdict.
 func TestGoalVerdictLosesToConcurrentChanges(t *testing.T) {
 	for name, act := range map[string]func(*fixture){
-		"stop":    func(f *fixture) { _ = f.goals.Stop(f.session.ID) },
+		"stop":    func(f *fixture) { _, _ = f.goals.Stop(f.session.ID) },
 		"clear":   func(f *fixture) { _, _ = f.goals.Clear(f.session.ID) },
 		"replace": func(f *fixture) { f.set("another") },
 	} {
@@ -361,7 +375,7 @@ func TestStopWhileRunEndsKeepsGoalPaused(t *testing.T) {
 			f.runs.SetOnRunEnded(func(runID, sessionID uint, status store.ChatRunStatus) {
 				if stop {
 					stop = false
-					if err := f.goals.Stop(sessionID); err != nil {
+					if _, err := f.goals.Stop(sessionID); err != nil {
 						t.Error(err)
 					}
 				}

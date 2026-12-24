@@ -1325,7 +1325,7 @@ const docTemplate = `{
         },
         "/sessions/{id}/messages/{messageID}/summarize": {
             "post": {
-                "description": "Starts a run that condenses the messages before the selected user message (\"up_to\") or that message and everything after it (\"from\"). Only the model's context changes; the transcript is kept.",
+                "description": "Starts a run that condenses part of the branch for the model. \"up_to\" creates a session that ends just before the selected user message, with its history condensed, and leaves this one unchanged; the run's response names it in session_target. \"from\" condenses the message and everything after it in this session, whose transcript is kept.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2918,12 +2918,16 @@ const docTemplate = `{
                     }
                 },
                 "session_target": {
-                    "description": "SessionTarget asks the client to navigate to another existing session.\nIt is set only by slash commands and does not represent a session write.",
+                    "description": "SessionTarget asks the client to navigate to another existing session.\nIt is set by slash commands and by summarizing up to a message, and does not represent a session write.",
                     "allOf": [
                         {
                             "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_command.SessionTarget"
                         }
                     ]
+                },
+                "summary": {
+                    "description": "Summary is the text of a summary that this request just created.",
+                    "type": "string"
                 }
             }
         },

@@ -164,10 +164,18 @@ func (s *Service) Clear(sessionID uint) (bool, error) {
 
 // Stop pauses the goal at the user's request. An already paused goal is
 // updated too, so that a run still finishing does not reactivate it.
-func (s *Service) Stop(sessionID uint) error {
-	return s.db.Model(&store.SessionGoal{}).
-		Where("session_id = ? AND status IN ?", sessionID, []store.GoalStatus{store.GoalActive, store.GoalPaused}).
-		Updates(map[string]any{"status": store.GoalPaused, "reason": reasonStopped}).Error
+// It reports whether an active goal was paused.
+func (s *Service) Stop(sessionID uint) (bool, error) {
+	stop := func(status store.GoalStatus) *gorm.DB {
+		return s.db.Model(&store.SessionGoal{}).Where("session_id = ? AND status = ?", sessionID, status).
+			Updates(map[string]any{"status": store.GoalPaused, "reason": reasonStopped})
+	}
+	// Paused first, so the goal paused next is not counted twice.
+	if err := stop(store.GoalPaused).Error; err != nil {
+		return false, err
+	}
+	active := stop(store.GoalActive)
+	return active.RowsAffected > 0, active.Error
 }
 
 func (s *Service) pauseSession(sessionID uint, reason string) error {
@@ -251,7 +259,7 @@ func (s *Service) check(goal store.SessionGoal) {
 
 func (s *Service) evaluateAndContinue(goal store.SessionGoal) error {
 	if s.halted() {
-		return s.finish(goal, store.GoalPaused, reasonInterrupted)
+		return s.release(goal)
 	}
 	// Whatever is still working ends in a run of its own, which checks again.
 	if busy, err := s.busy(goal.SessionID); err != nil || busy {
@@ -267,7 +275,10 @@ func (s *Service) evaluateAndContinue(goal store.SessionGoal) error {
 			break
 		}
 	}
-	if s.ctx.Err() != nil || s.halted() {
+	if s.halted() {
+		return s.release(goal)
+	}
+	if s.ctx.Err() != nil {
 		return s.finish(goal, store.GoalPaused, reasonInterrupted)
 	}
 	if err != nil {
@@ -299,6 +310,12 @@ func (s *Service) finish(goal store.SessionGoal, status store.GoalStatus, reason
 	return unchanged(s.db, goal).Updates(map[string]any{"status": status, "reason": reason}).Error
 }
 
+// release leaves goal active for the leader, backdated so that its next
+// Reconcile checks it without waiting for it to become stale.
+func (s *Service) release(goal store.SessionGoal) error {
+	return unchanged(s.db, goal).UpdateColumn("updated_at", time.Now().Add(-2*staleAfter)).Error
+}
+
 func (s *Service) continueTurn(goal store.SessionGoal, reason string) error {
 	var session store.Session
 	if err := s.db.First(&session, goal.SessionID).Error; err != nil {
@@ -321,6 +338,9 @@ func (s *Service) continueTurn(goal store.SessionGoal, reason string) error {
 	case err == nil, errors.Is(err, chatrun.ErrRunActive), errors.Is(err, errChanged):
 		return nil
 	case errors.Is(err, chatrun.ErrShuttingDown):
+		if s.halted() {
+			return s.release(goal)
+		}
 		return s.finish(goal, store.GoalPaused, reasonInterrupted)
 	}
 	return errors.Join(err, s.finish(goal, store.GoalPaused, "The next turn could not start."))
@@ -399,6 +419,10 @@ func (s *Service) Reconcile() error {
 			if err := s.finish(goal, store.GoalPaused, reasonInterrupted); err != nil {
 				return err
 			}
+			continue
+		}
+		// A draining process leaves the check to the leader.
+		if s.halted() {
 			continue
 		}
 		// Touching the row claims the check, so later calls do not repeat it

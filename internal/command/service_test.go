@@ -66,16 +66,16 @@ func TestSteerCommandParsesModesAndCancel(t *testing.T) {
 func TestCompactCommandInvokesCompactor(t *testing.T) {
 	service := testService()
 	var gotSessionID uint
-	service.SetCompactor(func(_ context.Context, sessionID uint) (string, error) {
+	service.SetCompactor(func(_ context.Context, sessionID uint) (string, string, error) {
 		gotSessionID = sessionID
-		return "Context compacted: 100 -> 40 estimated units.", nil
+		return "Context compacted: 100 -> 40 estimated units.", "the summary", nil
 	})
 
 	result, err := service.ExecuteResult(9, "/compact")
 	if err != nil {
 		t.Fatalf("/compact: %v", err)
 	}
-	if gotSessionID != 9 || result.Response != "Context compacted: 100 -> 40 estimated units." {
+	if gotSessionID != 9 || result.Response != "Context compacted: 100 -> 40 estimated units." || result.Summary != "the summary" {
 		t.Fatalf("/compact = %q for session %d", result.Response, gotSessionID)
 	}
 }
@@ -108,7 +108,19 @@ func (f *fakeGoals) Clear(uint) (bool, error) {
 	f.goal = nil
 	return had, nil
 }
-func (f *fakeGoals) Stop(uint) error { f.stopped = true; return nil }
+func (f *fakeGoals) Stop(uint) (bool, error) {
+	f.stopped = true
+	return f.goal != nil && f.goal.Status == store.GoalActive, nil
+}
+
+func TestStopReportsPausedGoal(t *testing.T) {
+	service := testService()
+	service.SetGoals(&fakeGoals{goal: &store.SessionGoal{Status: store.GoalActive}})
+	result, err := service.ExecuteResult(9, "/stop")
+	if err != nil || result.Response != "Goal paused." {
+		t.Fatalf("/stop = %+v, %v", result, err)
+	}
+}
 
 func TestGoalCommand(t *testing.T) {
 	service := testService()

@@ -262,3 +262,23 @@ func TestSteeringReceiptAcceptedAfterProjectSwitch(t *testing.T) {
 		t.Fatal("accepted with wrong project")
 	}
 }
+
+func TestSummarizeRunRejectsSteering(t *testing.T) {
+	svc := receiptService(t)
+	release := make(chan struct{})
+	run, err := svc.Start(1, 1, store.ChatRunSummarize, nil, func(context.Context, func(chat.StreamEvent)) (*Result, error) {
+		<-release
+		return &Result{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = svc.PutSteering(1, "later", steering.ModeNormal)
+	close(release)
+	if !errors.Is(err, ErrNotSteerable) {
+		t.Fatalf("PutSteering = %v", err)
+	}
+	if _, err := svc.Wait(context.Background(), run.ID); err != nil {
+		t.Fatal(err)
+	}
+}

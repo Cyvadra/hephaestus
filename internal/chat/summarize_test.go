@@ -80,11 +80,7 @@ func TestSummarizeSpans(t *testing.T) {
 	}{
 		{"from keeps earlier messages", []step{{3, SummarizeFrom, "1 2 S"}}},
 		{"from the first message covers everything", []step{{1, SummarizeFrom, "S"}}},
-		{"up to keeps the message and later ones", []step{{3, SummarizeUpTo, "S 3 4 5 6"}}},
-		{"from keeps an earlier summary", []step{{3, SummarizeUpTo, "S 3 4 5 6"}, {5, SummarizeFrom, "S 3 4 S"}}},
-		{"up to keeps a later summary", []step{{5, SummarizeFrom, "1 2 3 4 S"}, {3, SummarizeUpTo, "S 3 4 S"}}},
 		{"wider from absorbs a summary", []step{{5, SummarizeFrom, "1 2 3 4 S"}, {3, SummarizeFrom, "1 2 S"}}},
-		{"straddled summary returns to raw", []step{{5, SummarizeUpTo, "S 5 6"}, {3, SummarizeUpTo, "S 3 4 5 6"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, _, sess, body := compressionFixture(t, "<summary>short</summary>")
@@ -97,6 +93,81 @@ func TestSummarizeSpans(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// storeOpeningSummary stores a compaction of the path up to lastID.
+func storeOpeningSummary(t *testing.T, p *Pipeline, sessionID, lastID uint) *store.Compression {
+	t.Helper()
+	row, err := p.sessions.StoreCompression(sessionID, 0, lastID, datatypes.JSON(`[{"role":"user","content":"earlier"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+func TestSummarizeUpToForksBeforeTheMessage(t *testing.T) {
+	p, db, sess, body := compressionFixture(t, "<summary>short</summary>")
+	if err := db.AutoMigrate(&store.MessageAttachment{}); err != nil {
+		t.Fatal(err)
+	}
+	path := sixMessages(sess.ID)
+	for i := range path {
+		if i > 0 {
+			path[i].ParentMessageID = &path[i-1].ID
+		}
+	}
+	if err := db.Create(&path).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&sess).Update("active_leaf_message_id", path[5].ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	prior := storeOpeningSummary(t, p, sess.ID, path[3].ID)
+
+	// The prior compaction reaches past the message, so the raw messages are used.
+	result, err := p.summarizeSpan(context.Background(), sess.ID, 100_000, path, prior, 3, SummarizeUpTo)
+	if err != nil || !result.Compacted || result.Fork == nil {
+		t.Fatalf("result = %+v, err = %v", result, err)
+	}
+	if prompt := userPromptFromChatRequest(t, <-body); strings.Contains(prompt, "earlier") {
+		t.Fatal("the summarizer received a summary that covers later messages")
+	}
+	if result.Summary != "short" {
+		t.Fatalf("summary = %q", result.Summary)
+	}
+
+	forked := mustSession(t, p, result.Fork.ID)
+	copied, err := p.sessions.ActivePath(forked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(copied) != 2 || copied[1].Content != path[1].Content {
+		t.Fatalf("fork holds %d messages, want the first exchange", len(copied))
+	}
+	next, err := p.sessions.AppendMessages(forked.ID, &copied[1].ID, []store.ChatMessage{{Role: "user", Content: "next"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	extended := append(copied, next...)
+	row, err := p.sessions.ResolveCompressionReadOnly(forked, extended)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, replayed, err := p.buildContextParts(&registry.Registry{}, store.SessionSettings{}, extended, row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(replayed) != 2 || !strings.Contains(replayed[0].Content, "short") || replayed[1].Content != "next" {
+		t.Fatalf("fork context = %+v", replayed)
+	}
+
+	source := mustSession(t, p, sess.ID)
+	if source.CompressionID == nil || *source.CompressionID != prior.ID || *source.ActiveLeafMessageID != path[5].ID {
+		t.Fatalf("source session changed: %+v", source)
+	}
+	if messages, err := p.sessions.Messages(sess.ID); err != nil || len(messages) != 6 {
+		t.Fatalf("source holds %d messages, err = %v", len(messages), err)
 	}
 }
 
@@ -114,7 +185,7 @@ func TestSummarizeSendsOnlyTheSelectedSide(t *testing.T) {
 }
 
 func TestSummarizeRejectsAndSkips(t *testing.T) {
-	p, db, sess, _ := compressionFixture(t, "<summary>cut off")
+	p, db, sess, body := compressionFixture(t, "<summary>cut off")
 	path := sixMessages(sess.ID)
 	for _, id := range []uint{2, 99} {
 		if _, err := p.summarizeSpan(context.Background(), sess.ID, 0, path, nil, id, SummarizeFrom); !errors.Is(err, ErrSummarizeTarget) {
@@ -131,14 +202,25 @@ func TestSummarizeRejectsAndSkips(t *testing.T) {
 		"truncated": func() (CompactResult, error) {
 			return p.summarizeSpan(context.Background(), sess.ID, 0, path, nil, 3, SummarizeFrom)
 		},
+		"truncated up to": func() (CompactResult, error) {
+			return p.summarizeSpan(context.Background(), sess.ID, 0, path, nil, 5, SummarizeUpTo)
+		},
 	} {
 		if result, err := run(); err != nil || result.Compacted || result.Reason == "" {
 			t.Fatalf("%s: result = %+v, err = %v", name, result, err)
+		}
+		// The fixture's server blocks while an earlier request is unread.
+		select {
+		case <-body:
+		default:
 		}
 	}
 	var count int64
 	if err := db.Model(&store.Compression{}).Count(&count).Error; err != nil || count != 0 {
 		t.Fatalf("stored rows = %d, err = %v", count, err)
+	}
+	if err := db.Model(&store.Session{}).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("sessions = %d, err = %v; a skipped summary must not create one", count, err)
 	}
 }
 
@@ -170,8 +252,11 @@ func TestCompactionFoldsRangedSummary(t *testing.T) {
 func TestCompressionForRegenerateRestoresRangedMessages(t *testing.T) {
 	p, _, sess, body := compressionFixture(t, "<summary>short</summary>")
 	path := sixMessages(sess.ID)
-	row, _ := summarizeOnce(t, p, body, sess, path, nil, 3, SummarizeUpTo)
+	row := storeOpeningSummary(t, p, sess.ID, path[1].ID)
 	row, _ = summarizeOnce(t, p, body, sess, path, row, 5, SummarizeFrom)
+	if got := contextShape(t, p, path, row); got != "S 3 4 S" {
+		t.Fatalf("context = %q", got)
+	}
 	prompt := path[:5]
 	if got := contextShape(t, p, prompt, compressionForRegenerate(row, prompt)); got != "S 3 4 5" {
 		t.Fatalf("regenerate context = %q", got)
@@ -236,14 +321,8 @@ func TestSummarizeRefusesContextBeyondWindow(t *testing.T) {
 	}
 	window := 3 * estimateMessageLength(path[0])
 	row, _ := summarizeOnce(t, p, body, sess, path[:11], nil, 1, SummarizeFrom)
-	for _, step := range []struct {
-		id        uint
-		direction SummarizeDirection
-	}{{11, SummarizeFrom}, {3, SummarizeUpTo}} {
-		result, err := p.summarizeSpan(context.Background(), sess.ID, window, path, row, step.id, step.direction)
-		if err != nil || result.Compacted || result.Reason != reasonOverflow {
-			t.Fatalf("%s %d: result = %+v, err = %v", step.direction, step.id, result, err)
-		}
+	if result, err := p.summarizeSpan(context.Background(), sess.ID, window, path, row, 11, SummarizeFrom); err != nil || result.Compacted || result.Reason != reasonOverflow {
+		t.Fatalf("result = %+v, err = %v", result, err)
 	}
 	select {
 	case <-body:
@@ -255,7 +334,7 @@ func TestSummarizeRefusesContextBeyondWindow(t *testing.T) {
 		t.Fatalf("stored rows = %d, err = %v", count, err)
 	}
 	// History already over the window may still be reduced step by step.
-	result, err := p.summarizeSpan(context.Background(), sess.ID, window, path, nil, 3, SummarizeUpTo)
+	result, err := p.summarizeSpan(context.Background(), sess.ID, window, path, nil, 11, SummarizeFrom)
 	if err != nil || !result.Compacted {
 		t.Fatalf("result = %+v, err = %v", result, err)
 	}

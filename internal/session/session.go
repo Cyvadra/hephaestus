@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -596,10 +597,16 @@ func (s *Service) Replace(sessionID uint, sourceConcierge string, settings store
 // messageID. The message must belong to sessionID and can be on any retained
 // branch, not only the session's currently active one.
 func (s *Service) ForkAt(sessionID, messageID uint) (*store.Session, error) {
-	return s.fork(sessionID, &messageID)
+	return s.fork(sessionID, &messageID, nil)
 }
 
-func (s *Service) fork(sessionID uint, leafID *uint) (*store.Session, error) {
+// ForkSummarized is ForkAt for a path that the model sees only as checkpoint, a
+// compression's messages. The path may end on a message of any role.
+func (s *Service) ForkSummarized(sessionID, messageID uint, checkpoint datatypes.JSON) (*store.Session, error) {
+	return s.fork(sessionID, &messageID, checkpoint)
+}
+
+func (s *Service) fork(sessionID uint, leafID *uint, checkpoint datatypes.JSON) (*store.Session, error) {
 	var fork store.Session
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var source store.Session
@@ -607,7 +614,7 @@ func (s *Service) fork(sessionID uint, leafID *uint) (*store.Session, error) {
 			return err
 		}
 
-		path, err := forkPath(tx, source, leafID)
+		path, err := forkPath(tx, source, leafID, checkpoint == nil)
 		if err != nil {
 			return fmt.Errorf("session: load fork path: %w", err)
 		}
@@ -670,6 +677,13 @@ func (s *Service) fork(sessionID uint, leafID *uint) (*store.Session, error) {
 			}
 			fork.ActiveLeafMessageID = parentID
 		}
+		if checkpoint != nil && parentID != nil {
+			row, err := New(tx).StoreCompressionRow(&store.Compression{SessionID: fork.ID, LastMessageID: *parentID, Messages: checkpoint})
+			if err != nil {
+				return err
+			}
+			fork.CompressionID, fork.CompressionLastMessageID = &row.ID, &row.LastMessageID
+		}
 		return nil
 	})
 	if err != nil {
@@ -678,7 +692,7 @@ func (s *Service) fork(sessionID uint, leafID *uint) (*store.Session, error) {
 	return &fork, nil
 }
 
-func forkPath(db *gorm.DB, sess store.Session, leafID *uint) ([]store.ChatMessage, error) {
+func forkPath(db *gorm.DB, sess store.Session, leafID *uint, assistantOnly bool) ([]store.ChatMessage, error) {
 	if leafID == nil {
 		return nil, nil
 	}
@@ -689,7 +703,7 @@ func forkPath(db *gorm.DB, sess store.Session, leafID *uint) ([]store.ChatMessag
 		}
 		return nil, err
 	}
-	if leaf.Role != "assistant" {
+	if assistantOnly && leaf.Role != "assistant" {
 		return nil, ErrNotAssistant
 	}
 	all, err := loadMessages(db, sess.ID)
@@ -699,12 +713,14 @@ func forkPath(db *gorm.DB, sess store.Session, leafID *uint) ([]store.ChatMessag
 	return walkActivePath(all, leafID)
 }
 
+// copySettings keeps empty lists empty: clients read null as a missing list and
+// fail on it.
 func copySettings(settings store.SessionSettings) store.SessionSettings {
 	return store.SessionSettings{
 		Identity:    settings.Identity,
-		Impressions: append([]string(nil), settings.Impressions...),
-		ToolGroups:  append([]string(nil), settings.ToolGroups...),
-		Plugins:     append([]string(nil), settings.Plugins...),
+		Impressions: slices.Clone(settings.Impressions),
+		ToolGroups:  slices.Clone(settings.ToolGroups),
+		Plugins:     slices.Clone(settings.Plugins),
 		Project:     settings.Project,
 	}
 }

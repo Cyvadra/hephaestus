@@ -45,9 +45,12 @@ const snapshotTimeout = 2 * time.Minute
 const defaultMaxEventBytes int64 = 16 << 20
 
 var (
-	ErrRunNotFound  = errors.New("chatrun: run not found")
-	ErrRunActive    = errors.New("chatrun: session already has an active run")
-	ErrRunFinished  = errors.New("chatrun: run already finished")
+	ErrRunNotFound = errors.New("chatrun: run not found")
+	ErrRunActive   = errors.New("chatrun: session already has an active run")
+	ErrRunFinished = errors.New("chatrun: run already finished")
+	// ErrNotSteerable rejects steering for a run that is not a turn: nothing
+	// would claim the instruction, and its follow-up would miss a fork.
+	ErrNotSteerable = errors.New("chatrun: a summary in progress cannot be steered")
 	ErrShuttingDown = errors.New("chatrun: service is shutting down")
 )
 
@@ -128,6 +131,9 @@ func (s *Service) PutSteering(sessionID uint, text string, mode steering.Mode) (
 	}
 	if run.Status == store.ChatRunCancelling {
 		return "", 0, ErrRunFinished
+	}
+	if run.Kind == store.ChatRunSummarize {
+		return "", 0, ErrNotSteerable
 	}
 	outcome, err := s.steering.Put(run.ID, sessionID, text, mode)
 	return outcome, run.ID, err

@@ -17,7 +17,8 @@ type SummarizeDirection string
 const (
 	// SummarizeFrom condenses the selected message and everything after it.
 	SummarizeFrom SummarizeDirection = "from"
-	// SummarizeUpTo condenses everything before the selected message.
+	// SummarizeUpTo condenses everything before the selected message into a new
+	// session that ends there.
 	SummarizeUpTo SummarizeDirection = "up_to"
 )
 
@@ -170,8 +171,10 @@ func compressInput(messages []store.ChatMessage) ([]transform.CompressMessage, i
 }
 
 // Summarize condenses one side of the user message messageID on the branch
-// ending at leafID (the active branch when nil). The transcript is unchanged;
-// only the context replayed to the model is.
+// ending at leafID (the active branch when nil). SummarizeFrom changes only the
+// context replayed to the model. SummarizeUpTo leaves the session alone and
+// returns a fork that ends just before the message, so that the next message
+// sent there takes its place.
 func (p *Pipeline) Summarize(ctx context.Context, sessionID, messageID uint, leafID *uint, direction SummarizeDirection) (CompactResult, error) {
 	if !direction.Valid() {
 		return CompactResult{}, fmt.Errorf("chat: unknown summarize direction %q", direction)
@@ -185,7 +188,16 @@ func (p *Pipeline) Summarize(ctx context.Context, sessionID, messageID uint, lea
 		if path, err = p.sessions.PathAtLeaf(prep.sess, leafID); err != nil {
 			return CompactResult{}, err
 		}
-		if compRow, err = p.sessions.ResolveCompressionReadOnly(prep.sess, path); err != nil {
+	}
+	covered := path
+	if direction == SummarizeUpTo {
+		// The fork can only start from summaries that end before the message.
+		if cut, ok := SummarizeAnchor(path, messageID); ok {
+			covered = path[:cut]
+		}
+	}
+	if leafID != nil || direction == SummarizeUpTo {
+		if compRow, err = p.sessions.ResolveCompressionReadOnly(prep.sess, covered); err != nil {
 			return CompactResult{}, err
 		}
 	}
@@ -197,11 +209,11 @@ func (p *Pipeline) summarizeSpan(ctx context.Context, sessionID uint, windowToke
 	if !ok {
 		return CompactResult{}, ErrSummarizeTarget
 	}
-	from, to, scope := 0, cut, transform.CompressUpTo
-	if direction == SummarizeFrom {
-		from, to, scope = cut, len(path), transform.CompressFrom
+	from, scope := cut, transform.CompressFrom
+	if direction == SummarizeUpTo {
+		path, from, scope = path[:cut], 0, transform.CompressUpTo
 	}
-	if from == to {
+	if from == len(path) {
 		return CompactResult{Reason: "there are no messages before this one"}, nil
 	}
 
@@ -214,16 +226,14 @@ func (p *Pipeline) summarizeSpan(ctx context.Context, sessionID uint, windowToke
 	}
 	// A summary on one side of the cut is kept or folded into the new one. One
 	// that straddles it cannot be split, so its raw messages are used again.
-	var before, inside, after []store.CompressionSegment
+	var before, inside []store.CompressionSegment
 	for _, segment := range segments {
 		start, end := segmentBounds(path, segment)
 		switch {
 		case start == end:
 		case end <= from:
 			before = append(before, segment)
-		case start >= to:
-			after = append(after, segment)
-		case start >= from && end <= to:
+		case start >= from:
 			inside = append(inside, segment)
 		}
 	}
@@ -243,7 +253,7 @@ func (p *Pipeline) summarizeSpan(ctx context.Context, sessionID uint, windowToke
 		units := historyUnits(result) - excluded
 		return float64(units) > compressionTriggerRatio*float64(windowTokens) && units >= historyUnits(current), nil
 	}
-	entries, err := condensedHistory(path[from:to], inside)
+	entries, err := condensedHistory(path[from:], inside)
 	if err != nil {
 		return CompactResult{}, err
 	}
@@ -256,7 +266,7 @@ func (p *Pipeline) summarizeSpan(ctx context.Context, sessionID uint, windowToke
 		return CompactResult{Reason: fmt.Sprintf("the selected messages are %d estimated units, more than the %d-token context window; choose a smaller range", units, windowTokens)}, nil
 	}
 	// Known before paying for the summary: what stays around the selection.
-	kept := append(append(append([]store.CompressionSegment(nil), before...), inside...), after...)
+	kept := append(append([]store.CompressionSegment(nil), before...), inside...)
 	if over, err := overflows(kept, historyUnits(entries)); err != nil {
 		return CompactResult{}, err
 	} else if over {
@@ -280,15 +290,30 @@ func (p *Pipeline) summarizeSpan(ctx context.Context, sessionID uint, windowToke
 	if err != nil {
 		return CompactResult{}, fmt.Errorf("chat: marshal summary: %w", err)
 	}
-	added := store.CompressionSegment{LastMessageID: path[to-1].ID, Messages: encoded}
+	added := store.CompressionSegment{LastMessageID: path[len(path)-1].ID, Messages: encoded}
 	if from > 0 {
 		added.FirstMessageID = path[from].ID
 	}
-	updated := append(append(before, added), after...)
+	updated := append(before, added)
 	if over, err := overflows(updated, 0); err != nil {
 		return CompactResult{}, err
 	} else if over {
 		return CompactResult{Reason: reasonOverflow}, nil
+	}
+	condensed, err := condensedHistory(path, updated)
+	if err != nil {
+		return CompactResult{}, err
+	}
+	result := CompactResult{Compacted: true, BeforeUnits: historyUnits(current), AfterUnits: historyUnits(condensed), Summary: transform.CheckpointText(checkpoint.Content)}
+	if direction == SummarizeUpTo {
+		// A run stopped while the summary was generated must not create a session.
+		if err := ctx.Err(); err != nil {
+			return CompactResult{}, err
+		}
+		if result.Fork, err = p.sessions.ForkSummarized(sessionID, added.LastMessageID, encoded); err != nil {
+			return CompactResult{}, fmt.Errorf("chat: create summarized session: %w", err)
+		}
+		return result, nil
 	}
 	row, err := store.CompressionFromSegments(sessionID, updated)
 	if err != nil {
@@ -297,11 +322,7 @@ func (p *Pipeline) summarizeSpan(ctx context.Context, sessionID uint, windowToke
 	if _, err := p.sessions.StoreCompressionRow(row); err != nil {
 		return CompactResult{}, fmt.Errorf("chat: persist summary: %w", err)
 	}
-	result, err := condensedHistory(path, updated)
-	if err != nil {
-		return CompactResult{}, err
-	}
-	return CompactResult{Compacted: true, BeforeUnits: historyUnits(current), AfterUnits: historyUnits(result)}, nil
+	return result, nil
 }
 
 // SummarizeAnchor returns the index of the user message messageID in path.

@@ -71,7 +71,7 @@ type Service struct {
 	runCanceler         func(uint) error
 	putSteering         func(uint, string, steering.Mode) (steering.Outcome, uint, error)
 	cancelSteering      func(uint) (bool, error)
-	compactor           func(context.Context, uint) (string, error)
+	compactor           func(context.Context, uint) (string, string, error)
 	sideQuestioner      func(context.Context, uint, string) (string, error)
 	goals               Goals
 
@@ -89,7 +89,7 @@ type Goals interface {
 	// goal already stored, when a run is active.
 	Set(sessionID uint, condition string) (string, func(*gorm.DB) error, error)
 	Clear(sessionID uint) (bool, error)
-	Stop(sessionID uint) error
+	Stop(sessionID uint) (bool, error)
 }
 
 // SetGoals registers the goal controller before serving.
@@ -129,7 +129,9 @@ type SessionTarget struct {
 // Result is the outcome of a slash command. SessionTarget is set for commands
 // that require a transport-specific session switch, such as /switch session.
 type Result struct {
-	Response         string
+	Response string
+	// Summary is the summary text produced by /compact.
+	Summary          string
 	SessionTarget    *SessionTarget
 	ReplayedMessages []ReplayedMessage
 	Edit             *EditRequest
@@ -190,9 +192,9 @@ func (s *Service) SetSteeringController(put func(uint, string, steering.Mode) (s
 }
 
 // SetCompactor registers the explicit context compaction used by /compact.
-// The callback returns the user-visible outcome and must not run while the
-// session has an active turn.
-func (s *Service) SetCompactor(compact func(context.Context, uint) (string, error)) {
+// The callback returns the user-visible outcome and the new summary, if any,
+// and must not run while the session has an active turn.
+func (s *Service) SetCompactor(compact func(context.Context, uint) (response, summary string, err error)) {
 	s.mu.Lock()
 	s.compactor = compact
 	s.mu.Unlock()
@@ -296,7 +298,7 @@ func (s *Service) ExecuteResultContext(ctx context.Context, sessionID uint, text
 	}
 	name := fields[0]
 	args := fields[1:]
-	var response string
+	var response, summary string
 	var target *SessionTarget
 	var replayed []ReplayedMessage
 	var edit *EditRequest
@@ -316,7 +318,7 @@ func (s *Service) ExecuteResultContext(ctx context.Context, sessionID uint, text
 	case "/status":
 		response, err = s.status(sessionID)
 	case "/compact":
-		response, err = s.compact(ctx, sessionID)
+		response, summary, err = s.compact(ctx, sessionID)
 	case "/goal":
 		response, startText, startAccept, err = s.goal(sessionID, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), name)))
 	case "/btw":
@@ -346,7 +348,7 @@ func (s *Service) ExecuteResultContext(ctx context.Context, sessionID uint, text
 	default:
 		err = fmt.Errorf("command: unknown command %q", name)
 	}
-	return Result{Response: response, SessionTarget: target, ReplayedMessages: replayed, Edit: edit, StartText: startText, StartAccept: startAccept}, err
+	return Result{Response: response, Summary: summary, SessionTarget: target, ReplayedMessages: replayed, Edit: edit, StartText: startText, StartAccept: startAccept}, err
 }
 
 func (s *Service) steer(sessionID uint, args []string) (string, error) {
@@ -611,9 +613,11 @@ var kindDescriptors = map[Kind]kindDescriptor{
 }
 
 func (s *Service) stop(sessionID uint) string {
+	paused := false
 	if s.goals != nil {
 		// Pause first, so a goal being checked right now starts no new turn.
-		if err := s.goals.Stop(sessionID); err != nil && s.notifier != nil {
+		var err error
+		if paused, err = s.goals.Stop(sessionID); err != nil && s.notifier != nil {
 			s.notifier.Warn("command: pause goal for session %d: %v", sessionID, err)
 		}
 	}
@@ -628,15 +632,18 @@ func (s *Service) stop(sessionID uint) string {
 	if runCanceler != nil && runCanceler(sessionID) == nil {
 		return "Stopping current task."
 	}
+	if paused {
+		return "Goal paused."
+	}
 	return "Nothing is currently running for this session."
 }
 
-func (s *Service) compact(ctx context.Context, sessionID uint) (string, error) {
+func (s *Service) compact(ctx context.Context, sessionID uint) (response, summary string, err error) {
 	s.mu.Lock()
 	compact := s.compactor
 	s.mu.Unlock()
 	if compact == nil {
-		return "", fmt.Errorf("command: context compaction is unavailable")
+		return "", "", fmt.Errorf("command: context compaction is unavailable")
 	}
 	return compact(ctx, sessionID)
 }

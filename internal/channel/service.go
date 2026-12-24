@@ -435,6 +435,14 @@ func (s *Service) process(ctx context.Context, message channels.InboundMessage) 
 			if response != "" {
 				_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: response})
 			}
+			if executeErr == nil && result.Summary != "" {
+				// Sent on its own: a summary the channel rejects as too long must
+				// not take the outcome with it.
+				if err := external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: result.Summary}); err != nil {
+					log.Printf("channel: send summary to %s/%s: %v", message.Channel, message.ChatID, err)
+					_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: "The summary could not be sent here. Open the session in the web app to read it."})
+				}
+			}
 			if executeErr == nil {
 				for _, replayed := range result.ReplayedMessages {
 					if replayed.Content != "" {

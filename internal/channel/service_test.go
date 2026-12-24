@@ -2,6 +2,8 @@ package channel
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -242,5 +244,55 @@ func TestStopClosesQueuesAndPreventsNewWorkers(t *testing.T) {
 	svc.handleInbound(context.Background(), channels.InboundMessage{Channel: "qq", ChatID: "after-stop"})
 	if len(svc.queues) != 0 {
 		t.Fatalf("queues after stopped handleInbound = %d, want 0", len(svc.queues))
+	}
+}
+
+// rejectingChannel refuses one text, as a platform does with an overlong message.
+type rejectingChannel struct {
+	recordingChannel
+	reject string
+}
+
+func (c *rejectingChannel) Send(ctx context.Context, message channels.OutboundMessage) error {
+	if message.Content == c.reject {
+		return errors.New("message too long")
+	}
+	return c.recordingChannel.Send(ctx, message)
+}
+
+func TestCompactSendsSummary(t *testing.T) {
+	for _, tc := range []struct {
+		name, summary, reject string
+		want                  []string
+	}{
+		{"sent after the outcome", "the summary", "", []string{"outcome", "the summary"}},
+		{"skipped", "", "", []string{"outcome"}},
+		{"rejected", "the summary", "the summary", []string{"outcome", "The summary could not be sent here. Open the session in the web app to read it."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.AutoMigrate(&store.ChannelBinding{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&store.ChannelBinding{Channel: "test", ChatID: "chat", SessionID: 7}).Error; err != nil {
+				t.Fatal(err)
+			}
+			commands := command.NewService(nil, nil, nil, nil, nil, nil, nil, nil)
+			commands.SetCompactor(func(context.Context, uint) (string, string, error) { return "outcome", tc.summary, nil })
+			external := &rejectingChannel{recordingChannel{name: "test", sent: make(chan string, 4)}, tc.reject}
+			New(db, nil, nil, nil, nil, commands, nil, nil, external).
+				process(context.Background(), channels.InboundMessage{Channel: "test", ChatID: "chat", Content: "/compact"})
+			close(external.sent)
+			var got []string
+			for text := range external.sent {
+				got = append(got, text)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("sent %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
