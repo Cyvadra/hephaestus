@@ -102,6 +102,9 @@ type Service struct {
 	// onRunEnded notifies the delivery layer that a session's run finished,
 	// so completions that arrived too late to be steered can be delivered.
 	onRunEnded func(runID, sessionID uint, status store.ChatRunStatus)
+
+	// relay delivers automatic turns to the external chat they belong to.
+	relay Relay
 }
 
 // SetOnRunEnded registers a callback invoked after a run reaches a terminal
@@ -263,6 +266,8 @@ func (s *Service) startReceiptLocked(sessionID, projectID uint, subagentRunID *u
 		Snapshot:      datatypes.NewJSONType(store.ChatRunSnapshot{}),
 	}
 	duplicate := false
+	var origin Origin
+	relayed := false
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
 		session, err := store.LockSession(tx, sessionID)
 		if err != nil {
@@ -289,6 +294,11 @@ func (s *Service) startReceiptLocked(sessionID, projectID uint, subagentRunID *u
 			}
 
 		}
+		if automaticTurn(kind, request, sourceRunID) {
+			if origin, relayed, err = inheritOrigin(tx, run); err != nil {
+				return err
+			}
+		}
 		if err := tx.Create(run).Error; err != nil {
 			return err
 		}
@@ -313,6 +323,9 @@ func (s *Service) startReceiptLocked(sessionID, projectID uint, subagentRunID *u
 
 	if duplicate {
 		return run, nil
+	}
+	if relayed && s.relay != nil {
+		execute = s.relay(sessionID, origin, execute)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	s.ctrl.Register(run.ID, cancel)

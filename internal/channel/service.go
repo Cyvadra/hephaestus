@@ -403,6 +403,8 @@ func (s *Service) process(ctx context.Context, message channels.InboundMessage) 
 		text += fmt.Sprintf("\n[received file: %s, path: %s]", attachment.Name, attachment.Path)
 	}
 	var editParentLeafID *uint
+	isEdit := false
+	var accept func(*gorm.DB, *store.ChatRun) error
 	if command.IsCommand(text) {
 		commandCtx := interaction.WithReporter(ctx, func(event interaction.Event) {
 			switch event.Type {
@@ -416,6 +418,12 @@ func (s *Service) process(ctx context.Context, message channels.InboundMessage) 
 		if executeErr == nil && result.Edit != nil {
 			text = result.Edit.Text
 			editParentLeafID = result.Edit.ParentLeafID
+			isEdit = true
+		} else if executeErr == nil && result.StartText != "" {
+			text = result.StartText
+			if storeGoal := result.StartAccept; storeGoal != nil {
+				accept = func(tx *gorm.DB, _ *store.ChatRun) error { return storeGoal(tx) }
+			}
 		} else {
 			response := result.Response
 			if executeErr == nil && result.SessionTarget != nil {
@@ -448,7 +456,7 @@ func (s *Service) process(ctx context.Context, message channels.InboundMessage) 
 	}
 	done := make(chan struct{})
 	key := bindingKey(message.Channel, message.ChatID)
-	_, err = s.chatRuns.Start(sessionID, sessionRow.ProjectID, store.ChatRunMessage, map[string]any{"text": text, "channel": message.Channel}, func(turnCtx context.Context, onDelta func(chat.StreamEvent)) (*chatrun.Result, error) {
+	_, err = s.chatRuns.StartAccepted(sessionID, sessionRow.ProjectID, store.ChatRunMessage, chatrun.Origin{Channel: message.Channel, ChatID: message.ChatID}.Request(text), accept, func(turnCtx context.Context, onDelta func(chat.StreamEvent)) (*chatrun.Result, error) {
 		defer close(done)
 		defer s.clearPending(key, sessionID)
 		turnOptions := channelTurnOptions(sessionRow.ActiveLeafMessageID, message.Attachments, func(event chat.StreamEvent) {
@@ -464,7 +472,7 @@ func (s *Service) process(ctx context.Context, message channels.InboundMessage) 
 			// Reasoning, deltas and tool events intentionally become "_" at the
 			// external-channel boundary and are not sent.
 		})
-		if command.IsCommand(message.Content) {
+		if isEdit {
 			turnOptions.SelectedLeaf = editParentLeafID
 			turnOptions.SelectRoot = editParentLeafID == nil
 		}
@@ -597,6 +605,9 @@ func copyFile(sourcePath, targetPath string) error {
 	return target.Close()
 }
 
+// beginApproval asks the chat to decide request and approves it when no reply
+// arrives in time. That is a deliberate trade of security for convenience, and
+// it applies to automatic turns too.
 func (s *Service) beginApproval(ctx context.Context, external channels.Channel, message channels.InboundMessage, request interaction.Request) {
 	key := bindingKey(message.Channel, message.ChatID)
 	s.mu.Lock()
