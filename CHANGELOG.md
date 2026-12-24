@@ -8,6 +8,12 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 
 ### Added
 
+- `/goal <条件>`：持续工作直到条件满足。每轮结束后由评估器依据对话判断，未达成则自动继续，最多 5 轮后暂停等待用户消息；输入框上方显示目标状态。
+- 由外部 Channel 消息引发的自动轮次（目标续跑、后台完成通知、未送达的转向指令）现会将回复、文件、提问与权限请求发回原会话；其权限请求与普通轮次一样，30 秒未答复即自动批准。
+- 同步接口 `POST /sessions/{id}/messages` 与 `/regenerate` 现以 chat run 执行：会话已有运行中的轮次时返回 409，客户端断开时仍会取消该轮。
+- `GET /sessions/{id}/history` 支持 `active_leaf_message_id`，返回所选分支的总结。
+- 用户消息新增「从此处开始总结」与「总结到此处」（`POST /sessions/{id}/messages/{messageID}/summarize`），仅压缩发送给模型的上下文，完整记录保留。
+- `/compact` 与自动压缩改用新的九段式摘要提示词；摘要输出被截断时跳过本次压缩，而非保存残缺摘要。
 - **零停机蓝绿部署**：`make deploy` 在空闲槽位启动新版本，经 `HEPHAESTUS_HANDOFF_SOCKET` 移交监听套接字；旧进程排空，继续完成运行中的对话、子 Agent、Workflow 与 Job（上限 `HEPHAESTUS_DRAIN_TIMEOUT_SECONDS`），针对这些运行的请求由新进程转发。新增 `HEPHAESTUS_INSTANCE_SLOT`。
 - 转向（steering）指令持久化：运行结束仍未送达的指令会在后续轮次中交付，进程切换后也能恢复。
 - `/btw` 临时追问与 `/compact` 手动压缩。

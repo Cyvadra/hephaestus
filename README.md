@@ -193,13 +193,16 @@ http://127.0.0.1:5173
 3. Start chatting; the model acts within the current Session's identity, context, Project, and tool boundaries.
 4. Use slash commands to inspect or adjust the current runtime environment.
 
-These local commands are not written to the chat history and are never sent to the model. In the web composer, typing `/` opens the command list with descriptions (available in a new chat and while a turn is streaming; `/btw` itself needs an existing conversation); matches are highlighted as you type. A `/btw` answer appears as a dismissible card at the bottom of the chat.
+These local commands are not written to the chat history and are never sent to the model, except that `/goal <condition>` starts a turn. In the web composer, typing `/` opens the command list with descriptions (available in a new chat and while a turn is streaming; `/btw` itself needs an existing conversation); matches are highlighted as you type. A `/btw` answer appears as a dismissible card at the bottom of the chat.
+
+Hover a user message to use **Summarize up to here** (condense everything before it) or **Summarize from here** (condense it and everything after it). Only the context sent to the model changes; the full transcript stays visible, with a divider that expands to show the summary.
 
 | Command | Purpose |
 | --- | --- |
 | `/help`, `/ping` | Show command help or check service connectivity. |
 | `/status` | Show the current identity, Project, context estimate, and recent warnings. |
 | `/compact` | Compact older conversation history now; skipped when the context is already small and a recent compaction covers it. |
+| `/goal <condition>` | Keep working until the condition holds: each turn is checked against the conversation, and up to 5 turns are started automatically before pausing for your next message. `/goal` shows the status, `/goal clear` removes the goal, and `/stop` pauses it. |
 | `/btw <question>` | Ask an ephemeral side question from the context up to the last completed assistant message. The question and answer are never saved, no tools are available, and it can run while a turn is still streaming. |
 | `/list <kind>`, `/detail <kind> <id>` | Browse configuration, sessions, Projects, Workflows, and Jobs. |
 | `/switch` | Switch Identity, Concierge, Project, or to another Session. |
@@ -392,6 +395,8 @@ Set `HEPHAESTUS_QQ_APP_ID` and `HEPHAESTUS_QQ_APP_SECRET` to enable the QQ C2C C
 Each QQ conversation processes messages serially and is bound to a persistent Session; the first message creates a Session from the default Concierge. `/new`, `/clear`, and Session switching update the binding. External Channels wait for the complete reply rather than forwarding model deltas; attachments are copied into the Session's Project, and files delivered by the agent can be sent back to QQ.
 
 Permission requests are sent as separate prompts, and the next QQ reply is taken as the decision. Only a reply that is exactly `确认`, `yes`, `y`, or `1` (case-insensitive) approves; any other reply denies. **A request left unanswered for 30 seconds is approved automatically.** Replying `全部同意` or `approve all` enables auto-approval for the bound Session; `取消自动授权` or `cancel automatic approval` turns it off.
+
+Turns that start automatically after a turn sent from QQ (goal continuations, background subagent and tool completions, and leftover steering) also send their replies, files, questions, and permission requests to that chat while it stays bound to the Session. Their permission requests are also approved automatically after 30 seconds, even if you are away. This is a deliberate trade-off of convenience over security; use tool groups to limit what such a Session can do. Automatic turns that follow a web turn stay in the web UI.
 
 ## Remote SSH shell
 
