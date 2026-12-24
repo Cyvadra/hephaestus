@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -92,7 +93,11 @@ func newAuthService(t *testing.T) *auth.Service {
 func loginCookie(t *testing.T, svc *auth.Service) *http.Cookie {
 	t.Helper()
 	now := time.Now()
-	salt := "0123456789abcdef0123456789abcdef"
+	saltBytes := make([]byte, 16)
+	if _, err := rand.Read(saltBytes); err != nil {
+		t.Fatal(err)
+	}
+	salt := hex.EncodeToString(saltBytes)
 	token, err := svc.Login("admin", now.UnixMilli(), salt, testDigest("password", now.UnixMilli(), salt))
 	if err != nil {
 		t.Fatal(err)
