@@ -218,3 +218,27 @@ func TestAwaitOwnedTimeoutReturnsRunningWithoutConsuming(t *testing.T) {
 		t.Fatal("finished run's completion event should be consumed by await")
 	}
 }
+
+func TestBackgroundEndedFiresForCancelledRuns(t *testing.T) {
+	f := newControlFixture(t)
+	completed, ended := make(chan uint, 1), make(chan uint, 1)
+	f.service.SetOnCompletion(func(id uint) { completed <- id })
+	f.service.SetOnBackgroundEnded(func(id uint) { ended <- id })
+	run := f.spawn(t, f.session.ID, nil, "cancelled")
+	if err := f.service.Cancel(run.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case id := <-ended:
+		if id != f.session.ID {
+			t.Fatalf("session = %d, want %d", id, f.session.ID)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no callback for a cancelled background run")
+	}
+	select {
+	case <-completed:
+		t.Fatal("a cancelled run reported a completion")
+	default:
+	}
+}

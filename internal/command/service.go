@@ -73,12 +73,27 @@ type Service struct {
 	cancelSteering      func(uint) (bool, error)
 	compactor           func(context.Context, uint) (string, error)
 	sideQuestioner      func(context.Context, uint, string) (string, error)
+	goals               Goals
 
 	mu       sync.Mutex
 	lastList map[uint]map[Kind][]string
 	cancels  map[uint]cancelRegistration
 	nextTurn uint64
 }
+
+// Goals is the session-goal surface behind /goal.
+type Goals interface {
+	Get(sessionID uint) (*store.SessionGoal, error)
+	// Set returns the message that starts work and a function that stores the
+	// goal in the transaction creating that run. The message is empty, and the
+	// goal already stored, when a run is active.
+	Set(sessionID uint, condition string) (string, func(*gorm.DB) error, error)
+	Clear(sessionID uint) (bool, error)
+	Stop(sessionID uint) error
+}
+
+// SetGoals registers the goal controller before serving.
+func (s *Service) SetGoals(goals Goals) { s.goals = goals }
 
 // SetInteractionControls installs owner-routed runtime controls before serving.
 func (s *Service) SetInteractionControls(c interaction.Controls) { s.interactionControls = c }
@@ -118,6 +133,11 @@ type Result struct {
 	SessionTarget    *SessionTarget
 	ReplayedMessages []ReplayedMessage
 	Edit             *EditRequest
+	// StartText asks the caller to run a turn on the current branch with this
+	// text as the user message, in place of showing Response.
+	StartText string
+	// StartAccept must run in the transaction that creates the StartText run.
+	StartAccept func(*gorm.DB) error
 }
 
 // EditRequest asks the caller to resend Text from the parent of a previous
@@ -209,6 +229,7 @@ var commandDefinitions = []commandDefinition{
 	{name: "steer", help: "send an instruction to the running task"},
 	{name: "status", help: "session info, context usage, recent warnings"},
 	{name: "compact", help: "compact older conversation context now"},
+	{name: "goal", help: "keep working until a condition holds; without arguments, show the current goal"},
 	{name: "btw", help: "ask an ephemeral side question about the current context; never saved"},
 	{name: "list", help: "list available options (identity|impression|toolgroup|plugin|concierge|session|job|workflow|project)"},
 	{name: "detail", help: "show details of one option"},
@@ -279,6 +300,8 @@ func (s *Service) ExecuteResultContext(ctx context.Context, sessionID uint, text
 	var target *SessionTarget
 	var replayed []ReplayedMessage
 	var edit *EditRequest
+	var startText string
+	var startAccept func(*gorm.DB) error
 	var err error
 
 	switch name {
@@ -294,6 +317,8 @@ func (s *Service) ExecuteResultContext(ctx context.Context, sessionID uint, text
 		response, err = s.status(sessionID)
 	case "/compact":
 		response, err = s.compact(ctx, sessionID)
+	case "/goal":
+		response, startText, startAccept, err = s.goal(sessionID, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), name)))
 	case "/btw":
 		response, err = s.sideQuestion(ctx, sessionID, args)
 	case "/list":
@@ -321,7 +346,7 @@ func (s *Service) ExecuteResultContext(ctx context.Context, sessionID uint, text
 	default:
 		err = fmt.Errorf("command: unknown command %q", name)
 	}
-	return Result{Response: response, SessionTarget: target, ReplayedMessages: replayed, Edit: edit}, err
+	return Result{Response: response, SessionTarget: target, ReplayedMessages: replayed, Edit: edit, StartText: startText, StartAccept: startAccept}, err
 }
 
 func (s *Service) steer(sessionID uint, args []string) (string, error) {
@@ -454,6 +479,8 @@ func formatHelp(definitions []commandDefinition) string {
 			fmt.Fprintf(&b, "/%s <impression|toolgroup|plugin> <#id[,#id...]|name[,name...]> - %s\n", definition.name, definition.help)
 		case "interact":
 			fmt.Fprintf(&b, "/interact <approve|deny|auto-approve|cancel-auto-approve> - %s\n", definition.help)
+		case "goal":
+			fmt.Fprintf(&b, "/goal [<condition>|clear] - %s\n", definition.help)
 		case "btw":
 			fmt.Fprintf(&b, "/btw <question> - %s\n", definition.help)
 		case "clear", "new":
@@ -584,6 +611,12 @@ var kindDescriptors = map[Kind]kindDescriptor{
 }
 
 func (s *Service) stop(sessionID uint) string {
+	if s.goals != nil {
+		// Pause first, so a goal being checked right now starts no new turn.
+		if err := s.goals.Stop(sessionID); err != nil && s.notifier != nil {
+			s.notifier.Warn("command: pause goal for session %d: %v", sessionID, err)
+		}
+	}
 	s.mu.Lock()
 	registration, ok := s.cancels[sessionID]
 	runCanceler := s.runCanceler
@@ -606,6 +639,44 @@ func (s *Service) compact(ctx context.Context, sessionID uint) (string, error) {
 		return "", fmt.Errorf("command: context compaction is unavailable")
 	}
 	return compact(ctx, sessionID)
+}
+
+// goal shows, sets or clears the session goal.
+func (s *Service) goal(sessionID uint, argument string) (response, startText string, accept func(*gorm.DB) error, err error) {
+	if s.goals == nil {
+		return "", "", nil, fmt.Errorf("command: goals are unavailable")
+	}
+	switch argument {
+	case "":
+		goal, err := s.goals.Get(sessionID)
+		if err != nil {
+			return "", "", nil, err
+		}
+		if goal == nil {
+			return "No goal is set. Use /goal <condition> to set one.", "", nil, nil
+		}
+		response = fmt.Sprintf("Goal: %s\nStatus: %s\nTurns: %d", goal.Condition, goal.Status, goal.Turns)
+		if goal.Reason != "" {
+			response += "\nLast check: " + goal.Reason
+		}
+		return response, "", nil, nil
+	case "clear":
+		cleared, err := s.goals.Clear(sessionID)
+		if err != nil {
+			return "", "", nil, err
+		}
+		if !cleared {
+			return "No goal is set.", "", nil, nil
+		}
+		return "Goal cleared.", "", nil, nil
+	}
+	if startText, accept, err = s.goals.Set(sessionID, argument); err != nil {
+		return "", "", nil, err
+	}
+	if startText == "" {
+		return "Goal set. It will be checked when the current task ends.", "", nil, nil
+	}
+	return "", startText, accept, nil
 }
 
 // sideQuestion answers /btw from the session's committed context. The

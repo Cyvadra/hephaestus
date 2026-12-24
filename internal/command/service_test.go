@@ -86,6 +86,66 @@ func TestCompactCommandRequiresCompactor(t *testing.T) {
 	}
 }
 
+type fakeGoals struct {
+	goal    *store.SessionGoal
+	busy    bool
+	stopped bool
+}
+
+func (f *fakeGoals) Get(uint) (*store.SessionGoal, error) { return f.goal, nil }
+func (f *fakeGoals) Set(_ uint, condition string) (string, func(*gorm.DB) error, error) {
+	accept := func(*gorm.DB) error {
+		f.goal = &store.SessionGoal{Condition: condition, Status: store.GoalActive}
+		return nil
+	}
+	if f.busy {
+		return "", nil, accept(nil)
+	}
+	return "start: " + condition, accept, nil
+}
+func (f *fakeGoals) Clear(uint) (bool, error) {
+	had := f.goal != nil
+	f.goal = nil
+	return had, nil
+}
+func (f *fakeGoals) Stop(uint) error { f.stopped = true; return nil }
+
+func TestGoalCommand(t *testing.T) {
+	service := testService()
+	if _, err := service.ExecuteResult(9, "/goal x"); err == nil {
+		t.Fatal("expected /goal to fail without a goal controller")
+	}
+	goals := &fakeGoals{}
+	service.SetGoals(goals)
+	for _, step := range []struct{ input, response, start string }{
+		{"/goal", "No goal is set. Use /goal <condition> to set one.", ""},
+		{"/goal  all  tests\npass ", "", "start: all  tests\npass"},
+		{"/goal", "Goal: all  tests\npass\nStatus: active\nTurns: 0", ""},
+		{"/goal clear", "Goal cleared.", ""},
+		{"/goal clear", "No goal is set.", ""},
+	} {
+		result, err := service.ExecuteResult(9, step.input)
+		if err != nil || result.Response != step.response || result.StartText != step.start {
+			t.Fatalf("%q = %+v, %v", step.input, result, err)
+		}
+		if (result.StartAccept != nil) != (step.start != "") {
+			t.Fatalf("%q: start text and accept function do not match", step.input)
+		}
+		if result.StartAccept != nil {
+			if err := result.StartAccept(nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	goals.busy = true
+	if result, err := service.ExecuteResult(9, "/goal y"); err != nil || result.StartText != "" || !strings.Contains(result.Response, "when the current task ends") {
+		t.Fatalf("busy /goal = %+v, %v", result, err)
+	}
+	if _, err := service.ExecuteResult(9, "/stop"); err != nil || !goals.stopped {
+		t.Fatalf("/stop did not pause the goal: %v", err)
+	}
+}
+
 func TestBtwCommandInvokesSideQuestioner(t *testing.T) {
 	service := testService()
 	var gotSessionID uint

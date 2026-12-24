@@ -81,12 +81,19 @@ type Service struct {
 	// onCompletion notifies the delivery layer that a background run finished
 	// and a completion event is now durable for the given root parent session.
 	onCompletion func(sessionID uint)
+	// onBackgroundEnded runs after onCompletion for every background run that
+	// ended, including cancelled ones, with its direct parent session.
+	onBackgroundEnded func(sessionID uint)
 }
 
 // SetOnCompletion registers a callback invoked after a background run's
 // completion event becomes durable, so an idle-session delivery layer can
 // pick it up. It is nil during Reconcile (dependencies not yet wired).
 func (s *Service) SetOnCompletion(fn func(sessionID uint)) { s.onCompletion = fn }
+
+// SetOnBackgroundEnded registers a callback invoked after any background run
+// reaches a terminal state, whether or not it produced a completion event.
+func (s *Service) SetOnBackgroundEnded(fn func(sessionID uint)) { s.onBackgroundEnded = fn }
 
 func New(db *gorm.DB) *Service {
 	return &Service{db: db, ctrl: runctrl.New(), done: map[uint]chan struct{}{}}
@@ -242,6 +249,9 @@ func (s *Service) finish(run *store.SubagentRun, status store.SubagentRunStatus,
 	}
 	if run.Schedule == store.SubagentScheduleBackground && status != store.SubagentRunCancelled && s.onCompletion != nil {
 		s.onCompletion(deliverySessionID)
+	}
+	if run.Schedule == store.SubagentScheduleBackground && s.onBackgroundEnded != nil {
+		s.onBackgroundEnded(run.ParentSessionID)
 	}
 	return nil
 }
