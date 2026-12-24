@@ -41,8 +41,13 @@ type leaderServices struct {
 	// newChannels returns the external channel service for one leadership
 	// term; a stopped service cannot be started again.
 	newChannels func() (*channelruntime.Service, error)
-	dispatcher  *resume.Dispatcher
-	reconcile   func() error
+	// channelRelay sends automatic turns through this term's channels.
+	channelRelay *channelruntime.Relay
+	dispatcher   *resume.Dispatcher
+	reconcile    func() error
+	// reconcileGoals recovers goals no run will check; it is cheap enough for
+	// every sweep and leaves no orphaned run to trigger reconcile.
+	reconcileGoals func() error
 	// orphans cheaply reports whether any active run lost its owner, so the
 	// periodic sweep skips the full reconcile in the common case.
 	orphans func() (bool, error)
@@ -114,6 +119,9 @@ func (l *leaderServices) term(ctx context.Context) {
 			}
 		case <-sweepTicker.C:
 			l.deliver()
+			if err := l.reconcileGoals(); err != nil {
+				log.Printf("leader: reconcile goals: %v", err)
+			}
 		}
 	}
 }
@@ -145,7 +153,9 @@ func (l *leaderServices) runChannels(ctx context.Context) {
 		service, err := l.newChannels()
 		if err == nil {
 			if err = service.Start(ctx); err == nil {
+				l.channelRelay.Attach(service)
 				<-ctx.Done()
+				l.channelRelay.Detach(service)
 				stopChannels(service)
 				return
 			}

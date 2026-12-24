@@ -44,6 +44,7 @@ type Server struct {
 	jobs       jobRunner
 	chatRuns   *chatrun.Service
 	subagents  subagentRunner
+	goals      command.Goals
 	// streamDoneGrace keeps a workflow-run SSE connection open after the
 	// done event so the client can close its EventSource instead of the
 	// browser auto-reconnecting. Zero disables the grace (tests).
@@ -137,6 +138,9 @@ func New(authService *auth.Service, registries *registry.Store, sessions *sessio
 	api.POST("/sessions/:id/interactions/:requestID/responses", bySession, s.respondToQuestions)
 	api.POST("/sessions/:id/messages/:messageID/fork", s.forkSessionAtMessage)
 	api.POST("/sessions/:id/messages/:messageID/edit", s.editAssistantMessage)
+	api.POST("/sessions/:id/messages/:messageID/summarize", bySession, s.summarizeAtMessage)
+	api.GET("/sessions/:id/goal", s.getGoal)
+	api.DELETE("/sessions/:id/goal", s.clearGoal)
 	api.POST("/sessions/:id/regenerate", bySession, s.regenerate)
 	api.GET("/chat-runs/:id", s.getChatRun)
 	api.GET("/chat-runs/:id/stream", s.forwardTo(s.ownerByID(chatRunModel)), s.streamChatRun)

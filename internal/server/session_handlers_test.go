@@ -30,10 +30,17 @@ const (
 // service rooted in a temporary directory, for handler tests in this package.
 func newTestStore(t *testing.T, models ...any) (*gorm.DB, *project.Service) {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Every connection to :memory: is a separate database, and chat runs use
+	// theirs from another goroutine.
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
 	if err := db.AutoMigrate(models...); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +58,7 @@ func newSessionTestServer(t *testing.T) *Server {
 	t.Helper()
 	db, projects := newTestStore(t,
 		&store.Project{}, &store.Session{}, &store.ChatMessage{}, &store.MessageAttachment{},
-		&store.ChatRun{}, &store.ChatRunEvent{},
+		&store.ChatRun{}, &store.ChatRunEvent{}, &store.Compression{}, &store.SessionGoal{},
 	)
 	bound, err := projects.Create(authorizationTestProject, "")
 	if err != nil {

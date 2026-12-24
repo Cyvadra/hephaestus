@@ -170,6 +170,10 @@ type historyResponse struct {
 	Messages        []store.ChatMessage `json:"messages"`
 	ReasoningEffort string              `json:"reasoning_effort"`
 	AutoApprove     bool                `json:"auto_approve"`
+	// Summaries are the spans of the selected branch, by default the active
+	// one, that the model sees condensed.
+	Summaries []historySummary   `json:"summaries"`
+	Goal      *store.SessionGoal `json:"goal"`
 }
 
 // getHistory godoc
@@ -178,8 +182,10 @@ type historyResponse struct {
 //	@Description	Returns the session row plus every message in its (unpruned) tree, so the client can reconstruct and switch between branches itself.
 //	@Tags			sessions
 //	@Produce		json
-//	@Param			id	path		int	true	"Session ID"
+//	@Param			id						path		int	true	"Session ID"
+//	@Param			active_leaf_message_id	query		int	false	"Leaf of the branch whose summaries are returned; defaults to the active branch"
 //	@Success		200	{object}	historyResponse
+//	@Failure		400	{object}	errorResponse
 //	@Failure		404	{object}	errorResponse
 //	@Router			/sessions/{id}/history [get]
 func (s *Server) getHistory(c *gin.Context) {
@@ -213,11 +219,37 @@ func (s *Server) getHistory(c *gin.Context) {
 			return
 		}
 	}
+	leaf := sess.ActiveLeafMessageID
+	if value := c.Query("active_leaf_message_id"); value != "" {
+		parsed, err := strconv.ParseUint(value, 10, 64)
+		if err != nil || parsed == 0 {
+			badRequestf(c, "invalid active leaf message id")
+			return
+		}
+		selected := uint(parsed)
+		leaf = &selected
+	}
+	summaries, err := s.historySummaries(*sess, leaf)
+	if errors.Is(err, session.ErrInvalidParent) {
+		badRequestf(c, "active leaf message does not belong to session")
+		return
+	}
+	if err != nil {
+		internalError(c, err)
+		return
+	}
+	goal, err := s.sessionGoal(sessionID)
+	if err != nil {
+		internalError(c, err)
+		return
+	}
 	c.JSON(http.StatusOK, historyResponse{
 		Session:         *sess,
 		Messages:        messages,
 		ReasoningEffort: identity.ReasoningEffort,
 		AutoApprove:     s.commands.AutoApprove(sessionID),
+		Summaries:       summaries,
+		Goal:            goal,
 	})
 }
 
@@ -277,6 +309,9 @@ type sendMessageRequest struct {
 	Text                string   `json:"text"`
 	ReasoningEffort     string   `json:"reasoning_effort"`
 	DisabledTools       []string `json:"disabled_tools"`
+
+	// accept, set by commands, runs in the transaction creating the chat run.
+	accept func(*gorm.DB) error
 }
 
 func (r sendMessageRequest) turnOptions(onDelta func(chat.StreamEvent)) chat.TurnOptions {
@@ -426,6 +461,7 @@ func (s *Server) editAssistantMessage(c *gin.Context) {
 //	@Param			request	body		sendMessageRequest	true	"Message to send"
 //	@Success		200		{object}	sendMessageResponse
 //	@Failure		400		{object}	errorResponse
+//	@Failure		409		{object}	errorResponse
 //	@Failure		500		{object}	errorResponse
 //	@Router			/sessions/{id}/messages [post]
 func (s *Server) sendMessage(c *gin.Context) {
@@ -433,19 +469,17 @@ func (s *Server) sendMessage(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if req.accept != nil {
+		s.sendMessageAsRun(c, sessionID, req)
+		return
+	}
 
-	ctx, cancel := context.WithCancel(c.Request.Context())
-	registrationID := s.commands.RegisterCancel(sessionID, cancel)
-	defer s.commands.UnregisterCancel(sessionID, registrationID)
-
-	result, err := s.pipeline.Run(ctx, sessionID, req.Text, turnOptions(req, uploadResult, nil))
-	if err != nil && result == nil {
+	result, ok := s.runTurnAndWait(c, sessionID, store.ChatRunMessage, map[string]any{"text": req.Text, "options": req},
+		func(ctx context.Context, onDelta func(chat.StreamEvent)) (*chat.TurnResult, error) {
+			return s.pipeline.Run(ctx, sessionID, req.Text, turnOptions(req, uploadResult, onDelta))
+		})
+	if !ok {
 		rollbackUpload(uploadResult)
-		if errors.Is(ctx.Err(), context.Canceled) {
-			c.JSON(http.StatusRequestTimeout, errorResponse{Error: "stopped"})
-			return
-		}
-		writeTurnError(c, err)
 		return
 	}
 	commitUpload(uploadResult)
@@ -499,6 +533,9 @@ func (s *Server) prepareMessage(c *gin.Context) (uint, sendMessageRequest, *uplo
 		result, err := s.commands.ExecuteResultContext(c.Request.Context(), sessionID, req.Text)
 		if err != nil {
 			badRequest(c, err)
+		} else if result.StartText != "" {
+			req.Text, req.accept = result.StartText, result.StartAccept
+			return sessionID, req, nil, true
 		} else {
 			c.JSON(http.StatusOK, sendMessageResponse{CommandResponse: result.Response, SessionTarget: result.SessionTarget, ReplayedMessages: result.ReplayedMessages})
 		}
@@ -619,6 +656,7 @@ func mergeMetadata(metadata map[string]any, result *upload.Result) map[string]an
 //	@Param			request	body		sendMessageRequest	false	"Per-turn generation overrides"
 //	@Success		200	{object}	sendMessageResponse
 //	@Failure		400	{object}	errorResponse
+//	@Failure		409		{object}	errorResponse
 //	@Failure		500	{object}	errorResponse
 //	@Router			/sessions/{id}/regenerate [post]
 func (s *Server) regenerate(c *gin.Context) {
@@ -644,17 +682,11 @@ func (s *Server) regenerate(c *gin.Context) {
 		return
 	}
 
-	ctx, cancel := context.WithCancel(c.Request.Context())
-	registrationID := s.commands.RegisterCancel(sessionID, cancel)
-	defer s.commands.UnregisterCancel(sessionID, registrationID)
-
-	result, err := s.pipeline.Regenerate(ctx, sessionID, req.turnOptions(nil))
-	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) {
-			c.JSON(http.StatusRequestTimeout, errorResponse{Error: "stopped"})
-			return
-		}
-		writeTurnError(c, err)
+	result, ok := s.runTurnAndWait(c, sessionID, store.ChatRunRegenerate, map[string]any{"options": req},
+		func(ctx context.Context, onDelta func(chat.StreamEvent)) (*chat.TurnResult, error) {
+			return s.pipeline.Regenerate(ctx, sessionID, req.turnOptions(onDelta))
+		})
+	if !ok {
 		return
 	}
 

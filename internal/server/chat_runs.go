@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -167,34 +168,146 @@ func (s *Server) startChatRun(c *gin.Context) {
 
 	var run *store.ChatRun
 	if req.Kind == store.ChatRunMessage {
-		opts := turnOptions(req.Options, uploadResult, nil)
-		run, err = s.chatRuns.StartAccepted(sessionID, sess.ProjectID, req.Kind, request, func(tx *gorm.DB, run *store.ChatRun) error {
-			input, acceptErr := s.sessions.AcceptMessageTx(tx, sessionID, sess.ProjectID, req.Options.Text, opts.UploadAttachments, opts.ExpectedLeaf, opts.SelectedLeaf, opts.SelectRoot)
-			if acceptErr != nil {
-				return acceptErr
-			}
-			run.InputMessageID = &input.ID
-			opts.AcceptedInputMessageID = &input.ID
-			return nil
-		}, func(ctx context.Context, onDelta func(chat.StreamEvent)) (*chatrun.Result, error) {
-			opts.OnDelta = onDelta
-			result, runErr := s.pipeline.Run(ctx, sessionID, req.Options.Text, opts)
-			return turnRunResult(result, uploadResult), runErr
-		})
+		run, err = s.startMessageRun(sess, req.Options, uploadResult, request)
 	} else {
 		run, err = s.chatRuns.Start(sessionID, sess.ProjectID, req.Kind, request, execute)
 	}
+	if err != nil {
+		writeRunStartError(c, err)
+		return
+	}
+	started = true
+	commitUpload(uploadResult)
+	c.JSON(http.StatusAccepted, newChatRunResponse(run))
+}
+
+// startMessageRun persists the user message and starts the run answering it.
+func (s *Server) startMessageRun(sess *store.Session, req sendMessageRequest, uploadResult *upload.Result, request map[string]any) (*store.ChatRun, error) {
+	opts := turnOptions(req, uploadResult, nil)
+	return s.chatRuns.StartAccepted(sess.ID, sess.ProjectID, store.ChatRunMessage, request, func(tx *gorm.DB, run *store.ChatRun) error {
+		input, err := s.sessions.AcceptMessageTx(tx, sess.ID, sess.ProjectID, req.Text, opts.UploadAttachments, opts.ExpectedLeaf, opts.SelectedLeaf, opts.SelectRoot)
+		if err != nil {
+			return err
+		}
+		run.InputMessageID = &input.ID
+		opts.AcceptedInputMessageID = &input.ID
+		if req.accept != nil {
+			return req.accept(tx)
+		}
+		return nil
+	}, func(ctx context.Context, onDelta func(chat.StreamEvent)) (*chatrun.Result, error) {
+		opts.OnDelta = onDelta
+		result, err := s.pipeline.Run(ctx, sess.ID, req.Text, opts)
+		return turnRunResult(result, uploadResult), err
+	})
+}
+
+func writeRunStartError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, session.ErrStaleActiveLeaf), errors.Is(err, session.ErrInvalidParent):
 		c.JSON(http.StatusConflict, errorResponse{Error: err.Error()})
 	case errors.Is(err, chatrun.ErrRunActive):
 		c.JSON(http.StatusConflict, errorResponse{Error: "a chat generation is already running for this session"})
-	case err != nil:
-		internalError(c, err)
 	default:
-		started = true
-		commitUpload(uploadResult)
-		c.JSON(http.StatusAccepted, newChatRunResponse(run))
+		internalError(c, err)
+	}
+}
+
+// abandonedRunWait bounds how long a disconnected request waits for its
+// cancelled run. It exceeds the run service's cancel grace period.
+const abandonedRunWait = 30 * time.Second
+
+// runTurnAndWait executes one synchronous turn as a chat run, so that it
+// excludes other turns of the session and its end is seen by goals. Unlike
+// background runs, it is cancelled when the client disconnects. It writes the
+// error response itself and then returns false.
+func (s *Server) runTurnAndWait(c *gin.Context, sessionID uint, kind store.ChatRunKind, request map[string]any, turn func(context.Context, func(chat.StreamEvent)) (*chat.TurnResult, error)) (*chat.TurnResult, bool) {
+	sess, err := s.sessions.Get(sessionID)
+	if err != nil {
+		notFound(c, "session not found")
+		return nil, false
+	}
+	type outcome struct {
+		result *chat.TurnResult
+		err    error
+	}
+	outcomes := make(chan outcome, 1)
+	run, err := s.chatRuns.Start(sessionID, sess.ProjectID, kind, request, func(ctx context.Context, onDelta func(chat.StreamEvent)) (*chatrun.Result, error) {
+		result, err := turn(ctx, onDelta)
+		outcomes <- outcome{result, err}
+		return turnRunResult(result, nil), err
+	})
+	if err != nil {
+		writeRunStartError(c, err)
+		return nil, false
+	}
+	// Answer only once the run is terminal: the client may send again at once.
+	finished, err := s.chatRuns.Wait(c.Request.Context(), run.ID)
+	if err != nil && c.Request.Context().Err() != nil {
+		if cancelErr := s.chatRuns.Cancel(run.ID); cancelErr != nil && !errors.Is(cancelErr, chatrun.ErrRunFinished) {
+			log.Printf("server: cancel abandoned chat run %d: %v", run.ID, cancelErr)
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), abandonedRunWait)
+		defer cancel()
+		finished, err = s.chatRuns.Wait(ctx, run.ID)
+	}
+	if err != nil {
+		internalError(c, err)
+		return nil, false
+	}
+	select {
+	case done := <-outcomes:
+		if done.result != nil {
+			return done.result, true
+		}
+		if finished.Status != store.ChatRunCancelled && done.err != nil {
+			writeTurnError(c, done.err)
+			return nil, false
+		}
+	default: // Finalized without its executor.
+	}
+	if finished.Status == store.ChatRunCancelled {
+		c.JSON(http.StatusRequestTimeout, errorResponse{Error: "stopped"})
+	} else {
+		c.JSON(http.StatusInternalServerError, errorResponse{Error: publicRunError(finished)})
+	}
+	return nil, false
+}
+
+// sendMessageAsRun answers a synchronous request through a chat run, whose end
+// triggers the goal check. The run outlives a client that disconnects.
+func (s *Server) sendMessageAsRun(c *gin.Context, sessionID uint, req sendMessageRequest) {
+	sess, err := s.sessions.Get(sessionID)
+	if err != nil {
+		notFound(c, "session not found")
+		return
+	}
+	run, err := s.startMessageRun(sess, req, nil, map[string]any{"text": req.Text, "options": req})
+	if err != nil {
+		writeRunStartError(c, err)
+		return
+	}
+	run, err = s.chatRuns.Wait(c.Request.Context(), run.ID)
+	if err != nil {
+		if c.Request.Context().Err() == nil {
+			internalError(c, err)
+		}
+		return
+	}
+	switch run.Status {
+	case store.ChatRunSucceeded:
+		var response sendMessageResponse
+		if len(run.Result) > 0 {
+			if err := json.Unmarshal(run.Result, &response); err != nil {
+				internalError(c, err)
+				return
+			}
+		}
+		c.JSON(http.StatusOK, response)
+	case store.ChatRunCancelled:
+		c.JSON(http.StatusRequestTimeout, errorResponse{Error: "stopped"})
+	default:
+		c.JSON(http.StatusInternalServerError, errorResponse{Error: publicRunError(run)})
 	}
 }
 
@@ -447,6 +560,9 @@ func (s *Server) prepareMessageRunFromRequest(c *gin.Context, text string, req s
 		result, err := s.commands.ExecuteResultContext(c.Request.Context(), sessionID, text)
 		if err != nil {
 			badRequest(c, err)
+		} else if result.StartText != "" {
+			req.Text, req.accept = result.StartText, result.StartAccept
+			return sessionID, req, nil, true, map[string]any{"text": req.Text, "options": req}
 		} else if result.Edit == nil {
 			c.JSON(http.StatusOK, sendMessageResponse{CommandResponse: result.Response, SessionTarget: result.SessionTarget, ReplayedMessages: result.ReplayedMessages})
 		} else {

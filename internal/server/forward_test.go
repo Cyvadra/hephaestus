@@ -135,7 +135,7 @@ func TestForwardsRunRequestsToOwningPeer(t *testing.T) {
 }
 
 func TestHistoryForwardsAuthorizationStateToRunOwner(t *testing.T) {
-	db, projects := newTestStore(t, &store.Project{}, &store.Session{}, &store.ChatMessage{}, &store.MessageAttachment{}, &store.ChatRun{}, &store.ChatRunEvent{})
+	db, projects := newTestStore(t, &store.Project{}, &store.Session{}, &store.ChatMessage{}, &store.MessageAttachment{}, &store.ChatRun{}, &store.ChatRunEvent{}, &store.Compression{}, &store.SessionGoal{})
 	proj := store.Project{Name: "history-forward"}
 	if err := db.Create(&proj).Error; err != nil {
 		t.Fatal(err)

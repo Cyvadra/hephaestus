@@ -33,6 +33,7 @@ import (
 	"github.com/Cyvadra/hephaestus/internal/chat"
 	"github.com/Cyvadra/hephaestus/internal/chatrun"
 	"github.com/Cyvadra/hephaestus/internal/command"
+	"github.com/Cyvadra/hephaestus/internal/goal"
 	"github.com/Cyvadra/hephaestus/internal/instance"
 	"github.com/Cyvadra/hephaestus/internal/interaction"
 	"github.com/Cyvadra/hephaestus/internal/job"
@@ -295,6 +296,8 @@ func main() {
 	pipeline.SetNotificationSource(notificationSource)
 	chatRunSvc := chatrun.New(db).WithMaxEventBytes(cfg.ChatRunMaxEventBytes)
 	pipeline.SetSteeringSource(chatRunSvc)
+	channelRelay := &channelruntime.Relay{}
+	chatRunSvc.SetRelay(channelRelay.Wrap)
 	subagentExecutor := subagentexec.NewPipelineExecutor(db, sessions, pipeline, chatRunSvc, interactions)
 	subagentSvc.SetExecutor(subagentExecutor)
 	subagentSvc.SetLiveChild(subagentExecutor)
@@ -331,6 +334,10 @@ func main() {
 		_, err = chatRunSvc.AcceptSteeringFallback(sourceRunID, sessionID, sessionRow.ProjectID, map[string]any{"steering_fallback": true}, steeringFallback(sessionID))
 		return err
 	}
+	goals := goal.New(db, chatRunSvc, pipeline.EvaluateGoal, goal.PipelineExecute(pipeline), draining.Load)
+	// A cancelled subagent, or one past the resume limit, starts no turn whose
+	// end would check the goal.
+	subagentSvc.SetOnBackgroundEnded(goals.CheckIdle)
 	chatRunSvc.SetOnRunEnded(func(chatRunID, sessionID uint, status store.ChatRunStatus) {
 		if status == store.ChatRunCancelled || status == store.ChatRunInterrupted {
 			subagentSvc.CancelByParentChatRun(chatRunID)
@@ -346,6 +353,8 @@ func main() {
 			log.Printf("steering: start fallback for run %d: %v", chatRunID, err)
 		}
 		deliver(sessionID)
+		// Last: steering and completions take precedence over a goal turn.
+		goals.OnRunEnded(chatRunID, sessionID, status)
 	})
 	commands := command.NewService(registryStore, toolReg, pluginReg, sessions, notifier, db, projects, interactions)
 	// Commands also arrive from external channels, which only the leader
@@ -354,6 +363,7 @@ func main() {
 	commands.SetInteractionControls(interactionControls)
 	commands.SetRunCanceler(peers.CancelSession)
 	commands.SetSteeringController(peers.PutSteering, peers.CancelSteering)
+	commands.SetGoals(goals)
 	commands.SetCompactor(func(ctx context.Context, sessionID uint) (string, error) {
 		if _, err := chatRunSvc.ActiveForSession(sessionID); err == nil {
 			return "", fmt.Errorf("command: a run is active for this session; stop it before compacting")
@@ -420,6 +430,7 @@ func main() {
 	}
 	srv := server.New(authService, registryStore, sessions, pipeline, commands, projects, uploads, configs, workflowSvc, jobSvc, chatRunSvc, subagentSvc)
 	srv.SetSecureCookies(cfg.CookieSecure)
+	srv.SetGoals(goals)
 	srv.SetVersion(version)
 	srv.SetRunOwners(inst)
 	srv.SetPeerToken(inst.ControlToken())
@@ -437,13 +448,15 @@ func main() {
 		})
 	}
 	leader := &leaderServices{
-		inst: inst, scheduler: scheduler, newChannels: channelsForTerm, dispatcher: dispatcher,
+		inst: inst, scheduler: scheduler, newChannels: channelsForTerm, channelRelay: channelRelay, dispatcher: dispatcher,
 		reconcile: func() error {
 			return errors.Join(
 				workflowSvc.Reconcile(), jobSvc.Reconcile(),
 				chatRunSvc.Reconcile(), subagentSvc.Reconcile(chatRunSvc),
+				goals.Reconcile(),
 			)
 		},
+		reconcileGoals:  goals.Reconcile,
 		orphans:         func() (bool, error) { return store.HasOrphanedRuns(db) },
 		recoverSteering: recoverSteering,
 	}
@@ -493,6 +506,7 @@ func main() {
 	shutdownWorkers := func() {
 		shutdownOnce.Do(func() {
 			workflowSvc.Shutdown()
+			goals.Shutdown()
 			chatRunSvc.Shutdown()
 			subagentSvc.Shutdown()
 			jobSvc.Shutdown()

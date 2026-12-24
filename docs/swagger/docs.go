@@ -1048,6 +1048,54 @@ const docTemplate = `{
                 }
             }
         },
+        "/sessions/{id}/goal": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Get the session goal",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Session ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.goalResponse"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Clear the session goal",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Session ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    }
+                }
+            }
+        },
         "/sessions/{id}/history": {
             "get": {
                 "description": "Returns the session row plus every message in its (unpruned) tree, so the client can reconstruct and switch between branches itself.",
@@ -1065,6 +1113,12 @@ const docTemplate = `{
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Leaf of the branch whose summaries are returned; defaults to the active branch",
+                        "name": "active_leaf_message_id",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -1072,6 +1126,12 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/internal_server.historyResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
                         }
                     },
                     "404": {
@@ -1124,6 +1184,12 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/internal_server.errorResponse"
                         }
@@ -1257,6 +1323,72 @@ const docTemplate = `{
                 }
             }
         },
+        "/sessions/{id}/messages/{messageID}/summarize": {
+            "post": {
+                "description": "Starts a run that condenses the messages before the selected user message (\"up_to\") or that message and everything after it (\"from\"). Only the model's context changes; the transcript is kept.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Summarize one side of a user message",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Session ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "User message ID",
+                        "name": "messageID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Direction and branch",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.summarizeRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.chatRunResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/sessions/{id}/regenerate": {
             "post": {
                 "description": "Re-answers the nearest ancestor user message on the session's active path, creating a sibling assistant branch rather than a new user message.",
@@ -1296,6 +1428,12 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/internal_server.errorResponse"
                         }
@@ -1656,6 +1794,17 @@ const docTemplate = `{
         "datatypes.JSONType-github_com_Cyvadra_hephaestus_internal_store_SessionSettings": {
             "type": "object"
         },
+        "github_com_Cyvadra_hephaestus_internal_chat.SummarizeDirection": {
+            "type": "string",
+            "enum": [
+                "from",
+                "up_to"
+            ],
+            "x-enum-varnames": [
+                "SummarizeFrom",
+                "SummarizeUpTo"
+            ]
+        },
         "github_com_Cyvadra_hephaestus_internal_command.ReplayedMessage": {
             "type": "object",
             "properties": {
@@ -1906,6 +2055,63 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_Cyvadra_hephaestus_internal_store.ChatRunKind": {
+            "type": "string",
+            "enum": [
+                "message",
+                "regenerate",
+                "continue",
+                "subagent_resume",
+                "summarize",
+                "goal_continue"
+            ],
+            "x-enum-varnames": [
+                "ChatRunMessage",
+                "ChatRunRegenerate",
+                "ChatRunContinue",
+                "ChatRunSubagentResume",
+                "ChatRunSummarize",
+                "ChatRunGoalContinue"
+            ]
+        },
+        "github_com_Cyvadra_hephaestus_internal_store.ChatRunStatus": {
+            "type": "string",
+            "enum": [
+                "pending",
+                "running",
+                "cancelling",
+                "succeeded",
+                "failed",
+                "cancelled",
+                "interrupted"
+            ],
+            "x-enum-varnames": [
+                "ChatRunPending",
+                "ChatRunRunning",
+                "ChatRunCancelling",
+                "ChatRunSucceeded",
+                "ChatRunFailed",
+                "ChatRunCancelled",
+                "ChatRunInterrupted"
+            ]
+        },
+        "github_com_Cyvadra_hephaestus_internal_store.GoalStatus": {
+            "type": "string",
+            "enum": [
+                "active",
+                "paused",
+                "met",
+                "unfinished",
+                "impossible"
+            ],
+            "x-enum-varnames": [
+                "GoalActive",
+                "GoalPaused",
+                "GoalMet",
+                "GoalUnfinished",
+                "GoalImpossible"
+            ]
+        },
         "github_com_Cyvadra_hephaestus_internal_store.JobRun": {
             "type": "object",
             "properties": {
@@ -2102,6 +2308,39 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "updatedAt": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Cyvadra_hephaestus_internal_store.SessionGoal": {
+            "type": "object",
+            "properties": {
+                "auto_turns": {
+                    "type": "integer"
+                },
+                "condition": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "session_id": {
+                    "type": "integer"
+                },
+                "status": {
+                    "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_store.GoalStatus"
+                },
+                "turns": {
+                    "description": "Turns counts completed turns since the goal was set; AutoTurns counts\nthe automatic ones since the user's last message.",
+                    "type": "integer"
+                },
+                "updated_at": {
                     "type": "string"
                 }
             }
@@ -2339,6 +2578,41 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_server.chatRunResponse": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "string"
+                },
+                "final_message_id": {
+                    "type": "integer"
+                },
+                "finished_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "input_message_id": {
+                    "type": "integer"
+                },
+                "kind": {
+                    "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_store.ChatRunKind"
+                },
+                "project_id": {
+                    "type": "integer"
+                },
+                "session_id": {
+                    "type": "integer"
+                },
+                "started_at": {
+                    "type": "string"
+                },
+                "status": {
+                    "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_store.ChatRunStatus"
+                }
+            }
+        },
         "internal_server.conciergeItem": {
             "type": "object",
             "properties": {
@@ -2480,11 +2754,22 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_server.goalResponse": {
+            "type": "object",
+            "properties": {
+                "goal": {
+                    "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_store.SessionGoal"
+                }
+            }
+        },
         "internal_server.historyResponse": {
             "type": "object",
             "properties": {
                 "auto_approve": {
                     "type": "boolean"
+                },
+                "goal": {
+                    "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_store.SessionGoal"
                 },
                 "messages": {
                     "type": "array",
@@ -2497,6 +2782,27 @@ const docTemplate = `{
                 },
                 "session": {
                     "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_store.Session"
+                },
+                "summaries": {
+                    "description": "Summaries are the spans of the selected branch, by default the active\none, that the model sees condensed.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_server.historySummary"
+                    }
+                }
+            }
+        },
+        "internal_server.historySummary": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "string"
+                },
+                "first_message_id": {
+                    "type": "integer"
+                },
+                "last_message_id": {
+                    "type": "integer"
                 }
             }
         },
@@ -2685,6 +2991,20 @@ const docTemplate = `{
                 },
                 "status": {
                     "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_store.SubagentRunStatus"
+                }
+            }
+        },
+        "internal_server.summarizeRequest": {
+            "type": "object",
+            "required": [
+                "direction"
+            ],
+            "properties": {
+                "active_leaf_message_id": {
+                    "type": "integer"
+                },
+                "direction": {
+                    "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_chat.SummarizeDirection"
                 }
             }
         },
