@@ -195,7 +195,7 @@ http://127.0.0.1:5173
 
 These local commands are not written to the chat history and are never sent to the model, except that `/goal <condition>` starts a turn. In the web composer, typing `/` opens the command list with descriptions (available in a new chat and while a turn is streaming; `/btw` itself needs an existing conversation); matches are highlighted as you type. A `/btw` answer appears as a dismissible card at the bottom of the chat.
 
-Hover a user message to use **Summarize up to here** (continue in a new session that ends just before it, with that history condensed; the original session is unchanged) or **Summarize from here** (condense it and everything after it, in the same session). Only the context sent to the model is condensed; the messages stay visible, with a divider that expands to show the summary. The new summary is also shown when it is ready, as it is after `/compact`.
+Hover a user message to use **Summarize up to here** (continue in a new session that ends just before it, with that history condensed and the message waiting in the input box; the original session is unchanged) or **Summarize from here** (condense it and everything after it, in the same session). Only the context sent to the model is condensed; the messages stay visible, with a divider that expands to show the summary. The new summary is also shown when it is ready, as it is after `/compact`.
 
 | Command | Purpose |
 | --- | --- |

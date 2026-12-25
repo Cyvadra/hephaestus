@@ -165,6 +165,9 @@ const checkpointPreamble = "This is a generated checkpoint condensing an " +
 const (
 	summaryOpenTag  = "<compacted-summary>"
 	summaryCloseTag = "</compacted-summary>"
+
+	userMessagesOpenTag  = "<user-messages>"
+	userMessagesCloseTag = "</user-messages>"
 )
 
 var (
@@ -176,7 +179,26 @@ var (
 	// ErrCompressionTruncated reports a summary cut off before its closing
 	// tag. Callers may keep the uncompressed context, as with NotSmaller.
 	ErrCompressionTruncated = errors.New("transform: compress: summary was cut off")
+	// ErrCompressionNoSummary reports output without a summary block, such as
+	// an answer to the conversation. Callers may keep the uncompressed context.
+	ErrCompressionNoSummary = errors.New("transform: compress: model did not return a summary block")
 )
+
+// CompressContext is what the caller knows about a checkpoint's surroundings.
+type CompressContext struct {
+	// UserMessages is the user's own text in the replaced history. It is
+	// appended to the checkpoint as is.
+	UserMessages string
+	// PartialUserMessages reports that UserMessages leaves out or shortens some
+	// of them, so that the summary has to cover those.
+	PartialUserMessages bool
+	// UncopiedMessages is the text of such messages that prior or messages no
+	// longer contain.
+	UncopiedMessages string
+	// RetainedMessages counts the newer messages that stay after the checkpoint
+	// although the prompt does not say so.
+	RetainedMessages int
+}
 
 // Compress asks the model to condense prior and messages into one checkpoint
 // targeting approximately expectedLength estimated units (see EstimateLength).
@@ -184,23 +206,35 @@ var (
 // history; scope selects the prompt. It returns one replacement user message
 // framed with checkpointPreamble and <compacted-summary> tags. An empty model
 // response yields ErrCompressionEmpty, a cut-off one ErrCompressionTruncated,
-// and a checkpoint no smaller than prior+messages ErrCompressionNotSmaller;
-// other failures come from the LLM call. Callers must treat failures exactly
-// like /stop and leave session state as-is, except that NotSmaller and
-// Truncated may be skipped harmlessly. A positive windowTokens keeps prompt
+// and a checkpoint no smaller than prior+messages ErrCompressionNotSmaller.
+// Output without a summary block is requested once more, then yields
+// ErrCompressionNoSummary; other failures come from the LLM call. Callers must treat failures exactly
+// like /stop and leave session state as-is, except that NotSmaller,
+// Truncated and NoSummary may be skipped harmlessly. A positive windowTokens keeps prompt
 // and output within the context window.
-func Compress(ctx context.Context, client *llm.Client, scope CompressScope, prior []Message, messages []CompressMessage, expectedLength, windowTokens int) (Message, error) {
-	userPrompt := compressionPrompt(prior, messages, expectedLength)
+func Compress(ctx context.Context, client *llm.Client, scope CompressScope, prior []Message, messages []CompressMessage, expectedLength, windowTokens int, around CompressContext) (Message, error) {
+	limit := CheckpointLimit(prior, messages)
+	appendix := userMessagesBlock(around.UserMessages)
+	overhead := EstimateLength(frameCheckpoint("", appendix))
+	if limit <= overhead {
+		return Message{}, ErrCompressionNotSmaller
+	}
+	userPrompt := compressionPrompt(prior, messages, expectedLength, limit-overhead, around)
 
 	systemPrompt := compressionSystemPrompt(scope)
 	maxTokens := fitOutputTokens(max(maxOutputTokens(expectedLength), compressionMinOutputTokens), windowTokens, systemPrompt, userPrompt)
-	content, err := client.RawCall(ctx, systemPrompt, userPrompt, maxTokens)
-	if err != nil {
-		return Message{}, fmt.Errorf("transform: compress: llm call: %w", err)
-	}
-	content, err = extractSummary(content)
-	if err != nil {
-		return Message{}, err
+	var content string
+	for attempt := 0; ; attempt++ {
+		output, err := client.RawCall(ctx, systemPrompt, userPrompt, maxTokens)
+		if err != nil {
+			return Message{}, fmt.Errorf("transform: compress: llm call: %w", err)
+		}
+		if content, err = extractSummary(output); err == nil {
+			break
+		}
+		if attempt > 0 || !errors.Is(err, ErrCompressionNoSummary) {
+			return Message{}, err
+		}
 	}
 
 	// This text is persisted in the compression row.
@@ -209,7 +243,17 @@ func Compress(ctx context.Context, client *llm.Client, scope CompressScope, prio
 		return Message{}, ErrCompressionEmpty
 	}
 
-	framed := checkpointPreamble + "\n\n" + summaryOpenTag + "\n" + content + "\n" + summaryCloseTag
+	framed := frameCheckpoint(content, appendix)
+	if EstimateLength(framed) >= limit {
+		return Message{}, ErrCompressionNotSmaller
+	}
+
+	return Message{Role: "user", Content: framed}, nil
+}
+
+// CheckpointLimit returns the size, in estimated units, that a checkpoint
+// replacing prior and messages must stay below.
+func CheckpointLimit(prior []Message, messages []CompressMessage) int {
 	limit := priorUnits(prior) + compressSourceUnits(messages)
 	imageUnits := 0
 	for _, m := range messages {
@@ -220,24 +264,59 @@ func Compress(ctx context.Context, client *llm.Client, scope CompressScope, prio
 		// but must still shrink the replaced visual context and stay bounded.
 		limit = min(limit+imageUnits, max(limit, 512))
 	}
-	if EstimateLength(framed) >= limit {
-		return Message{}, ErrCompressionNotSmaller
-	}
+	return limit
+}
 
-	return Message{Role: "user", Content: framed}, nil
+func frameCheckpoint(summary, appendix string) string {
+	return checkpointPreamble + "\n\n" + summaryOpenTag + "\n" + summary + appendix + "\n" + summaryCloseTag
+}
+
+func userMessagesBlock(text string) string {
+	if text = strings.TrimSpace(SanitizeText(text)); text == "" {
+		return ""
+	}
+	return "\n\n" + userMessagesOpenTag + "\n" + text + "\n" + userMessagesCloseTag
+}
+
+// withoutUserMessages drops the copied user messages from a checkpoint that is
+// about to be merged: the new checkpoint gets a fresh copy. Other text is
+// returned unchanged.
+func withoutUserMessages(checkpoint string) string {
+	if !strings.HasPrefix(checkpoint, checkpointPreamble) {
+		return checkpoint
+	}
+	start := strings.Index(checkpoint, "\n\n"+userMessagesOpenTag+"\n")
+	end := strings.LastIndex(checkpoint, userMessagesCloseTag)
+	if start < 0 || end < start {
+		return checkpoint
+	}
+	return checkpoint[:start] + checkpoint[end+len(userMessagesCloseTag):]
 }
 
 // compressionPrompt renders the checkpoint request as a readable transcript.
 // Raw content is used rather than JSON escaping so paths, commands, and
 // newlines stay legible to the summarizer.
-func compressionPrompt(prior []Message, messages []CompressMessage, expectedLength int) string {
+func compressionPrompt(prior []Message, messages []CompressMessage, expectedLength, maxLength int, around CompressContext) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Target length (estimated units): %d\n\n", expectedLength)
+	fmt.Fprintf(&b, "Target length (estimated units, about two characters each): %d\n", expectedLength)
+	fmt.Fprintf(&b, "Maximum length: %d. A longer summary is discarded.\n", max(maxLength, 1))
+	if retained := around.RetainedMessages; retained > 0 {
+		fmt.Fprintf(&b, "The %d newest messages of the conversation are not shown here. They stay in context, verbatim, right after your summary. Describe the work as it stood at the end of the messages below, and say that newer messages may already have moved it on.\n", retained)
+	}
+	if around.PartialUserMessages {
+		b.WriteString("Only part of the user's messages fits after your summary: the oldest may be left out and long ones shortened. In section 6, record what the older and the long user messages asked for and every constraint they set.\n")
+	}
+	b.WriteString("\n")
 	if len(prior) > 0 {
 		b.WriteString("Prior checkpoint to merge:\n")
 		for _, m := range prior {
 			writeTranscriptMessage(&b, CompressMessage{Role: m.Role, Content: m.Content})
 		}
+	}
+	if around.UncopiedMessages != "" {
+		b.WriteString("Earlier user messages that will no longer be available verbatim:\n")
+		b.WriteString(around.UncopiedMessages)
+		b.WriteString("\n\n")
 	}
 	b.WriteString("Messages to compress:\n")
 	for _, m := range messages {
@@ -257,7 +336,7 @@ func writeTranscriptMessage(b *strings.Builder, m CompressMessage) {
 		b.WriteString(m.ToolCallID)
 	}
 	b.WriteString("]\n")
-	b.WriteString(m.Content)
+	b.WriteString(withoutUserMessages(m.Content))
 	if m.ImageCount > 0 {
 		fmt.Fprintf(b, "\n[%d image(s) omitted; pixels are unavailable to the summarizer. Preserve only facts established in the text.]", m.ImageCount)
 	}

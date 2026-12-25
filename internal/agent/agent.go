@@ -415,7 +415,7 @@ func (r *Runner) runToolCalls(ctx context.Context, req Request, callIndex int, a
 		if idx == forceTarget {
 			text = force.Text
 		} else {
-			text = "(The user's steering instruction is attached to another tool result in this batch.)"
+			text = steeringElsewhereNote
 		}
 		return "<user-steering mode=\"aggressive\" tool-execution=\"" + execution + "\"" + extra + ">\n" + text + "\n</user-steering>"
 	}
@@ -553,6 +553,12 @@ func (r *Runner) runToolCalls(ctx context.Context, req Request, callIndex int, a
 		}
 
 		toolMsg := store.ChatMessage{Role: ds4.RoleTool, Content: content, ToolCallID: tc.ID, Timestamp: time.Now()}
+		if claimed[toolIndex] != nil {
+			toolMsg.Steering = append(toolMsg.Steering, claimed[toolIndex].Text)
+		}
+		if force != nil && toolIndex == forceTarget {
+			toolMsg.Steering = append(toolMsg.Steering, force.Text)
+		}
 		if !result.IsError && len(result.Images) > 0 {
 			// ToolImage contains only JSON-safe scalar fields; marshaling copies bytes.
 			toolMsg.ToolImages, _ = json.Marshal(result.Images)

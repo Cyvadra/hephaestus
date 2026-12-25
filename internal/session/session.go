@@ -99,6 +99,28 @@ func (s *Service) MessageAttachments(messageID uint) ([]store.MessageAttachment,
 	return attachments, nil
 }
 
+// UploadsByPath returns the newest upload record of each path in the project,
+// in the order of paths. Unknown paths are skipped.
+func (s *Service) UploadsByPath(projectID uint, paths []string) ([]store.MessageAttachment, error) {
+	var rows []store.MessageAttachment
+	if err := s.db.Where("project_id = ? AND path IN ? AND kind IN ?", projectID, paths,
+		[]string{store.MessageAttachmentUserUpload, store.MessageAttachmentVisualInput}).Order("id").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("session: find uploads: %w", err)
+	}
+	newest := make(map[string]store.MessageAttachment, len(rows))
+	for _, row := range rows {
+		newest[row.Path] = row
+	}
+	var out []store.MessageAttachment
+	for _, path := range paths {
+		if row, ok := newest[path]; ok {
+			delete(newest, path)
+			out = append(out, store.MessageAttachment{Path: row.Path, Name: row.Name, Size: row.Size, MIME: row.MIME, Kind: row.Kind})
+		}
+	}
+	return out, nil
+}
+
 // CreateFromConcierge creates a new Session whose initial Settings are a
 // snapshot of concierge's identity/impressions/tool groups/plugins, with
 // the initial runtime state (reasoning effort and web-search availability)
@@ -644,6 +666,7 @@ func (s *Service) fork(sessionID uint, leafID *uint, checkpoint datatypes.JSON) 
 				ReasoningContent: sourceMessage.ReasoningContent,
 				ToolCalls:        append(datatypes.JSON(nil), sourceMessage.ToolCalls...),
 				ToolImages:       append(datatypes.JSON(nil), sourceMessage.ToolImages...),
+				Steering:         append([]string(nil), sourceMessage.Steering...),
 				ToolCallID:       sourceMessage.ToolCallID,
 			}
 			if err := tx.Create(&message).Error; err != nil {

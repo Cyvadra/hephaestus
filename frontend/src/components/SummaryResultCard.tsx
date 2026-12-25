@@ -21,7 +21,7 @@ export default function SummaryResultCard({ result, onDismiss }: Props) {
     <div className="btw-card">
       <div className="btw-head">
         <span className="btw-label">{t('chat.summarize.result')}</span>
-        <span className="btw-question" title={result.outcome}>{result.outcome}</span>
+        <span className="btw-question" />
         <button
           type="button"
           className="btw-dismiss"
@@ -33,6 +33,7 @@ export default function SummaryResultCard({ result, onDismiss }: Props) {
         </button>
       </div>
       <div className="btw-body" role="status"><Markdown>{result.text}</Markdown></div>
+      <div className="btw-note">{result.outcome}</div>
       <div className="btw-note">{t('chat.summarize.note')}</div>
     </div>
   )

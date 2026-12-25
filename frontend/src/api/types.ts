@@ -238,6 +238,8 @@ export interface SendMessageResponse {
   summary?: string
   replayed_messages?: ReplayedMessage[]
   session_target?: SessionTarget
+  /** Text for the input box of session_target. */
+  draft?: string
   message?: ChatMessage
   metadata?: Record<string, unknown>
 }

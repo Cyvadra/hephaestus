@@ -17,11 +17,24 @@ export async function downloadAttachment(sessionId: number, attachmentId: number
   URL.revokeObjectURL(url)
 }
 
+/** A response that reports a failure, as opposed to a request without an answer. */
+export class ApiError extends Error {
+  status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
+/** Whether the server refused the request, so that it had no effect. */
+export const isRejection = (cause: unknown) => cause instanceof ApiError && cause.status >= 400 && cause.status < 500
+
 /** Throws the server's `{ error }` message (or status text) for a failed response. */
 export async function ensureOk(res: Response): Promise<Response> {
   if (res.ok) return res
   const body = await res.json().catch(() => ({ error: res.statusText }))
-  throw new Error(body.error ?? res.statusText)
+  throw new ApiError(body.error ?? res.statusText, res.status)
 }
 
 async function fetchJSON<T>(url: string, init?: RequestInit): Promise<T> {

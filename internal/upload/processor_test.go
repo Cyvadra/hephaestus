@@ -194,3 +194,13 @@ func newProcessor(t *testing.T) *Processor {
 	}
 	return processor
 }
+
+func TestHeaderPaths(t *testing.T) {
+	header := promptBlock("uploads/a.txt", 3, fileMeta{text: textContent{content: "x\n\ny"}}) +
+		promptBlock("uploads/b.png", 3, fileMeta{mime: "image/png", dimensions: "1x1"})
+	for text, want := range map[string]int{header + "look": 2, "look " + header: 0, "look": 0} {
+		if got := HeaderPaths(text); len(got) != want || want == 2 && (got[0] != "uploads/a.txt" || got[1] != "uploads/b.png") {
+			t.Errorf("HeaderPaths(%q) = %q", text, got)
+		}
+	}
+}

@@ -32,8 +32,13 @@ var ErrSummarizeTarget = errors.New("chat: the message is not a user message on 
 const (
 	reasonNotSmaller = "the model returned a checkpoint that does not shrink the history"
 	reasonTruncated  = "the model's summary was cut off before it was complete"
+	reasonNoSummary  = "the model did not return a summary; try again"
 	reasonOverflow   = "an earlier summary also covers messages on the other side of this one, and bringing them back would not fit the context window; choose a different message"
 )
+
+// summarizeMinUnits is the smallest selection worth sending to the model: the
+// framing and nine sections of a summary take about this much.
+const summarizeMinUnits = 1500
 
 // historyEntry is one message of a condensed path. A summary entry carries
 // the ID of the last message it covers.
@@ -209,6 +214,7 @@ func (p *Pipeline) summarizeSpan(ctx context.Context, sessionID uint, windowToke
 	if !ok {
 		return CompactResult{}, ErrSummarizeTarget
 	}
+	selected := path[cut]
 	from, scope := cut, transform.CompressFrom
 	if direction == SummarizeUpTo {
 		path, from, scope = path[:cut], 0, transform.CompressUpTo
@@ -272,16 +278,21 @@ func (p *Pipeline) summarizeSpan(ctx context.Context, sessionID uint, windowToke
 	} else if over {
 		return CompactResult{Reason: reasonOverflow}, nil
 	}
+	if span := historyUnits(entries); span < summarizeMinUnits {
+		return CompactResult{Reason: fmt.Sprintf("the selected messages are only %d estimated units, too short for a summary to be smaller (minimum %d)", span, summarizeMinUnits)}, nil
+	}
 	target := units / 3
 	if imageUsageOf(source).count > 0 {
 		target = max(target, 256)
 	}
-	checkpoint, err := transform.Compress(ctx, p.llm, scope, nil, input, target, windowTokens)
+	checkpoint, err := transform.Compress(ctx, p.llm, scope, nil, input, target, windowTokens, copyUserMessages(path[from:], nil, input, windowTokens))
 	switch {
 	case errors.Is(err, transform.ErrCompressionNotSmaller):
 		return CompactResult{Reason: reasonNotSmaller}, nil
 	case errors.Is(err, transform.ErrCompressionTruncated):
 		return CompactResult{Reason: reasonTruncated}, nil
+	case errors.Is(err, transform.ErrCompressionNoSummary):
+		return CompactResult{Reason: reasonNoSummary}, nil
 	case err != nil:
 		return CompactResult{}, fmt.Errorf("chat: summarize: %w", err)
 	}
@@ -304,7 +315,7 @@ func (p *Pipeline) summarizeSpan(ctx context.Context, sessionID uint, windowToke
 	if err != nil {
 		return CompactResult{}, err
 	}
-	result := CompactResult{Compacted: true, BeforeUnits: historyUnits(current), AfterUnits: historyUnits(condensed), Summary: transform.CheckpointText(checkpoint.Content)}
+	result := CompactResult{Compacted: true, BeforeUnits: historyUnits(current), AfterUnits: historyUnits(condensed), Summarized: len(path) - from, Summary: transform.CheckpointText(checkpoint.Content)}
 	if direction == SummarizeUpTo {
 		// A run stopped while the summary was generated must not create a session.
 		if err := ctx.Err(); err != nil {
@@ -313,6 +324,7 @@ func (p *Pipeline) summarizeSpan(ctx context.Context, sessionID uint, windowToke
 		if result.Fork, err = p.sessions.ForkSummarized(sessionID, added.LastMessageID, encoded); err != nil {
 			return CompactResult{}, fmt.Errorf("chat: create summarized session: %w", err)
 		}
+		result.Draft = selected.Content
 		return result, nil
 	}
 	row, err := store.CompressionFromSegments(sessionID, updated)

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -327,6 +328,22 @@ func detectMIME(path string) string {
 		return ""
 	}
 	return http.DetectContentType(header[:count])
+}
+
+var headerPattern = regexp.MustCompile(`^\[file name\]: ([^\n]+)\n\[file size\]: [^\n]+\n(?:\[(?:mime type|image size|file excerpt)\]: [^\n]*\n)*(?:\[file content begin\]\n(?s:.*?)\n\[file content end\]\n)?\n`)
+
+// HeaderPaths returns the project-relative paths in the attachment header that
+// text starts with, as written by Process.
+func HeaderPaths(text string) []string {
+	var paths []string
+	for {
+		match := headerPattern.FindStringSubmatch(text)
+		if match == nil {
+			return paths
+		}
+		paths = append(paths, match[1])
+		text = text[len(match[0]):]
+	}
 }
 
 type fileMeta struct {

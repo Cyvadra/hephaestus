@@ -53,7 +53,7 @@ func (s *Service) RecordLateToolResult(result agent.LateToolResult) error {
 }
 
 func (s *Service) notifications() outbox.Table {
-	return outbox.Table{DB: s.db, Model: &store.ToolEvent{}, SessionColumn: "session_id", Prefix: "Late tool completion (a tool call abandoned after a force steer has now finished): "}
+	return outbox.Table{DB: s.db, Model: &store.ToolEvent{}, SessionColumn: "session_id", Prefix: agent.LateToolCompletionPrefix}
 }
 
 // ClaimNotifications leases unconsumed events for sessionID in order.

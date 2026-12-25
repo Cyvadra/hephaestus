@@ -63,7 +63,7 @@ func TestOutputLimitsFollowConditionAndWindow(t *testing.T) {
 	history := []CompressMessage{{Role: "user", Content: strings.Repeat("history ", 5000)}} // 20000 units
 	for _, tc := range []struct{ window, atMost int }{{0, 20_000}, {25_000, 5_000}, {1000, 512}} {
 		client, bodyCh := compressClient(t, "<summary>short</summary>")
-		if _, err := Compress(context.Background(), client, CompressAll, nil, history, 6000, tc.window); err != nil {
+		if _, err := Compress(context.Background(), client, CompressAll, nil, history, 6000, tc.window, CompressContext{}); err != nil {
 			t.Fatal(err)
 		}
 		if got := requestedMaxTokens(t, <-bodyCh); got > tc.atMost || got < 512 || (tc.window == 0 && got != 18_000) {

@@ -73,6 +73,7 @@ type compactionResult struct {
 	AfterUnits     int
 	FirstMessageID uint
 	LastMessageID  uint
+	summarized     int
 	checkpoint     store.ChatMessage
 	tail           []store.ChatMessage
 }
@@ -85,8 +86,13 @@ type CompactResult struct {
 	Reason      string
 	// Summary is the text of the new summary, without its model-facing framing.
 	Summary string
+	// Summarized and Retained count the messages, tool steps included, that the
+	// summary replaces and that stay verbatim after it.
+	Summarized, Retained int
 	// Fork is the session created by summarizing up to a message.
 	Fork *store.Session
+	// Draft is the message that Fork ends before, to be sent there next.
+	Draft string
 }
 
 // Message renders the result for a slash-command response.
@@ -98,10 +104,18 @@ func (r CompactResult) Message() string {
 		}
 		return "Compaction skipped: " + reason + "."
 	}
-	if r.AfterUnits >= r.BeforeUnits {
-		return fmt.Sprintf("Summary saved. The context went from %d to %d estimated units because messages an earlier summary covered are in context again.", r.BeforeUnits, r.AfterUnits)
+	coverage := ""
+	if r.Summarized > 0 {
+		coverage = fmt.Sprintf(" The summary covers %d messages", r.Summarized)
+		if r.Retained > 0 {
+			coverage += fmt.Sprintf("; the newest %d stay in context verbatim and are not part of it", r.Retained)
+		}
+		coverage += "."
 	}
-	return fmt.Sprintf("Context compacted: %d -> %d estimated units.", r.BeforeUnits, r.AfterUnits)
+	if r.AfterUnits >= r.BeforeUnits {
+		return fmt.Sprintf("Summary saved. The context went from %d to %d estimated units because messages an earlier summary covered are in context again.%s", r.BeforeUnits, r.AfterUnits, coverage)
+	}
+	return fmt.Sprintf("Context compacted: %d -> %d estimated units.%s", r.BeforeUnits, r.AfterUnits, coverage)
 }
 
 // Pipeline runs turns for sessions.
@@ -1137,6 +1151,8 @@ func (p *Pipeline) Compact(ctx context.Context, sessionID uint) (CompactResult, 
 		BeforeUnits: result.BeforeUnits,
 		AfterUnits:  result.AfterUnits,
 		Reason:      result.Reason,
+		Summarized:  result.summarized,
+		Retained:    len(result.tail),
 		Summary:     transform.CheckpointText(result.checkpoint.Content),
 	}, nil
 }
@@ -1286,7 +1302,12 @@ func (p *Pipeline) compactHistory(ctx context.Context, sess store.Session, ident
 	if imageUsageOf(older).count > 0 {
 		target = max(target, 256)
 	}
-	checkpoint, err := transform.Compress(ctx, p.llm, transform.CompressAll, prior, input, target, identity.ContextWindowTokens)
+	// The new checkpoint replaces the path from its start, whatever earlier
+	// checkpoints covered.
+	covered := activePath[:len(activePath)-len(tail)]
+	around := copyUserMessages(covered, prior, input, identity.ContextWindowTokens)
+	around.RetainedMessages = len(tail)
+	checkpoint, err := transform.Compress(ctx, p.llm, transform.CompressAll, prior, input, target, identity.ContextWindowTokens, around)
 	if errors.Is(err, transform.ErrCompressionNotSmaller) {
 		// The model could not beat the history it would replace. Keep the
 		// turn uncompressed rather than aborting; the auto trigger fires at
@@ -1296,6 +1317,10 @@ func (p *Pipeline) compactHistory(ctx context.Context, sess store.Session, ident
 	}
 	if errors.Is(err, transform.ErrCompressionTruncated) {
 		result.Reason = reasonTruncated
+		return result, nil
+	}
+	if errors.Is(err, transform.ErrCompressionNoSummary) {
+		result.Reason = reasonNoSummary
 		return result, nil
 	}
 	if err != nil {
@@ -1326,6 +1351,7 @@ func (p *Pipeline) compactHistory(ctx context.Context, sess store.Session, ident
 	result.LastMessageID = lastMessageID
 	result.checkpoint = store.ChatMessage{Role: checkpoint.Role, Content: checkpoint.Content}
 	result.tail = tail
+	result.summarized = len(covered)
 	result.AfterUnits = contextUnits - priorLength - toCompressUnits +
 		transform.EstimateLength(checkpoint.Content) + tailUnits
 	return result, nil

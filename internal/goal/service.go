@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Cyvadra/hephaestus/internal/agent"
 	"github.com/Cyvadra/hephaestus/internal/chat"
 	"github.com/Cyvadra/hephaestus/internal/chatrun"
 	"github.com/Cyvadra/hephaestus/internal/store"
@@ -447,7 +448,7 @@ func continuePrompt(condition, reason string) string {
 	if reason == "" {
 		reason = "no evidence yet that the condition holds"
 	}
-	return fmt.Sprintf("[Automatic goal check] The goal is not met yet.\n\nGoal: %s\n\nStill missing: %s\n\nContinue working toward the goal. Do not pause to ask the user what to do.", condition, reason)
+	return fmt.Sprintf(agent.GoalContinuePrefix+"The goal is not met yet.\n\nGoal: %s\n\nStill missing: %s\n\nContinue working toward the goal. Do not pause to ask the user what to do.", condition, reason)
 }
 
 // PipelineExecute adapts pipeline turns to Execute.

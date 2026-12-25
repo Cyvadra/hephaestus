@@ -64,11 +64,14 @@ export async function* streamMessage(
   options: GenerationOptions = { reasoningEffort: 'high', webSearch: false },
   signal?: AbortSignal,
   onAccepted?: (run: ChatRun) => void | Promise<void>,
+  /** Called instead of onAccepted when a command was answered without a run. */
+  onAnswered?: () => void,
 ): AsyncGenerator<StreamEvent> {
   const run = files.length === 0
     ? await startChatRun(sessionId, 'message', text, options, undefined, activeLeafMessageId)
     : await startChatRunWithFiles(sessionId, text, files, options, activeLeafMessageId)
   if (!isChatRun(run)) {
+    onAnswered?.()
     yield { sequence: 0, type: 'done', data: { status: 'succeeded', response: run } }
     return
   }

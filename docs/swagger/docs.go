@@ -2897,6 +2897,10 @@ const docTemplate = `{
                     "description": "CommandResponse is set (and never persisted) when Text was a slash command.",
                     "type": "string"
                 },
+                "draft": {
+                    "description": "Draft is text for the input box of SessionTarget: the message that a new\nsession was cut off before.",
+                    "type": "string"
+                },
                 "message": {
                     "description": "Message is the persisted final assistant ChatMessage for a chat turn.",
                     "allOf": [

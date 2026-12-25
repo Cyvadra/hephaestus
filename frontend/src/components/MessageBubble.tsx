@@ -17,6 +17,9 @@ interface Props {
   defaultReasoningOpen?: boolean
   onBranchSwitch: (leafId: number) => void
   onEditResend: (newText: string) => void
+  /** An edit of this message that could not be sent; reopens the editor. */
+  unsentEdit?: string
+  onEditCancel?: () => void
   onEditAssistant: (content: string) => Promise<void>
   editSaving?: boolean
   editDisabled?: boolean
@@ -30,7 +33,7 @@ interface Props {
   canSummarizeUpTo?: boolean
 }
 
-export default function MessageBubble({ msg, branchMessage, processMessages, childrenMap, defaultReasoningOpen = false, onBranchSwitch, onEditResend, onEditAssistant, editSaving = false, editDisabled = false, forkDisabled = false, readOnly = false, onFork, onRegenerate, onContinue, onSummarize, summarizeDisabled = false, canSummarizeUpTo = true }: Props) {
+export default function MessageBubble({ msg, branchMessage, processMessages, childrenMap, defaultReasoningOpen = false, onBranchSwitch, onEditResend, onEditAssistant, editSaving = false, editDisabled = false, forkDisabled = false, readOnly = false, onFork, onRegenerate, onContinue, onSummarize, summarizeDisabled = false, canSummarizeUpTo = true, unsentEdit, onEditCancel }: Props) {
   const { t, i18n } = useTranslation()
   const [editing, setEditing] = useState(false)
   const [userEditWidth, setUserEditWidth] = useState<number | null>(null)
@@ -46,6 +49,12 @@ export default function MessageBubble({ msg, branchMessage, processMessages, chi
   const messageTimestamp = formatMessageTimestamp(msg.Timestamp, i18n.language)
   const parsedUserContent = isUser ? parseAttachmentPrefix(msg.Content) : null
   const attachmentPrefix = parsedUserContent ? msg.Content.slice(0, msg.Content.length - parsedUserContent.body.length) : ''
+
+  useEffect(() => {
+    if (unsentEdit == null) return
+    setEditText(parseAttachmentPrefix(unsentEdit)?.body ?? unsentEdit)
+    setEditing(true)
+  }, [unsentEdit])
 
   const messageSiblings = siblings(msg, childrenMap)
   const branchAnchor = messageSiblings.length > 1 ? msg : (branchMessage ?? msg)
@@ -123,7 +132,7 @@ export default function MessageBubble({ msg, branchMessage, processMessages, chi
                 autoFocus
               />
               <div className="message-editor-actions">
-                <button onClick={() => setEditing(false)} className="message-action-btn">{t('common.cancel')}</button>
+                <button onClick={() => { setEditing(false); onEditCancel?.() }} className="message-action-btn">{t('common.cancel')}</button>
                 <button onClick={handleEditSubmit} className="composer-send-btn">{t('chat.message.resend')}</button>
               </div>
             </div>

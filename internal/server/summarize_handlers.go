@@ -131,6 +131,7 @@ func (s *Server) summarizeAtMessage(c *gin.Context) {
 		response := sendMessageResponse{CommandResponse: result.Message(), Summary: result.Summary}
 		if result.Fork != nil {
 			response.SessionTarget = &command.SessionTarget{ID: result.Fork.ID, ProjectName: project.Name}
+			response.Draft = result.Draft
 		}
 		return &chatrun.Result{Response: response}, nil
 	})

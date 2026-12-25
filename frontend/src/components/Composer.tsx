@@ -1,14 +1,21 @@
-import { useEffect, useMemo, useState, useRef, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { ArrowUp, Blocks, Check, ShieldCheck, Wrench, X } from 'lucide-react'
+import { useEffect, useLayoutEffect, useMemo, useState, useRef, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { ArrowUp, Blocks, Check, ShieldCheck, Undo2, Wrench, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { filesFromClipboard, formatSize } from '../lib/attachments'
 import { toggleAuthorizationMode, toggleReasoningEffort, type AuthorizationMode } from '../lib/composerOptions'
+import { composerDrafts, type UnsentMessage } from '../lib/composerDraft'
+import { parseAttachmentPrefix } from '../lib/attachments'
 import type { GenerationOptions, ReasoningEffort, SteeringMode } from '../api/types'
 import { useHoverMenu } from '../lib/useHoverMenu'
 
 interface Props {
   focusKey?: string
-  onSend: (text: string, files: File[]) => void
+  /** Names the stored draft that the input box shows. */
+  draftKey: string
+  /** Changes when that draft was replaced from outside the input box. */
+  draftRevision: number
+  unsentMessages: UnsentMessage[]
+  onSend: (text: string, files: File[], attachmentPrefix: string) => void
   commandHelp: string | null
   commandHelpLoading: boolean
   commandHelpFailed: boolean
@@ -57,9 +64,10 @@ function getStoredSendShortcut(): SendShortcut {
   return sendShortcutChoices.includes(stored as SendShortcut) ? stored as SendShortcut : 'enter'
 }
 
-export default function Composer({ focusKey, onSend, commandHelp, commandHelpLoading, commandHelpFailed, onCommandHelpRequest, onStop, steeringMode, onSteeringModeChange, pendingSteering, onCancelSteering, disabled, files, onFilesChange, generationOptions, webSearchAvailable, onReasoningEffortChange, onWebSearchToggle, toolGroups, activeToolGroups, onToolGroupToggle, plugins = [], pluginDescriptions = {}, activePlugins = [], onPluginToggle, authorizationMode, onAuthorizationModeChange, steeringOnly = false, sendBlocked = false }: Props) {
+export default function Composer({ focusKey, draftKey, draftRevision, unsentMessages, onSend, commandHelp, commandHelpLoading, commandHelpFailed, onCommandHelpRequest, onStop, steeringMode, onSteeringModeChange, pendingSteering, onCancelSteering, disabled, files, onFilesChange, generationOptions, webSearchAvailable, onReasoningEffortChange, onWebSearchToggle, toolGroups, activeToolGroups, onToolGroupToggle, plugins = [], pluginDescriptions = {}, activePlugins = [], onPluginToggle, authorizationMode, onAuthorizationModeChange, steeringOnly = false, sendBlocked = false }: Props) {
   const { t } = useTranslation()
-  const [text, setText] = useState('')
+  const [text, setTextState] = useState(() => composerDrafts.get(draftKey).text)
+  const [attachmentPrefix, setAttachmentPrefix] = useState(() => composerDrafts.get(draftKey).attachmentPrefix)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const firstMatchedCommandRef = useRef<HTMLButtonElement>(null)
@@ -91,6 +99,17 @@ export default function Composer({ focusKey, onSend, commandHelp, commandHelpLoa
   useEffect(() => {
     if (focusKey?.startsWith('new:')) textareaRef.current?.focus()
   }, [focusKey])
+
+  useLayoutEffect(() => {
+    const draft = composerDrafts.get(draftKey)
+    setTextState(draft.text)
+    setAttachmentPrefix(draft.attachmentPrefix)
+  }, [draftKey, draftRevision])
+
+  const setText = (value: string) => {
+    setTextState(value)
+    composerDrafts.update(draftKey, { text: value })
+  }
 
   useEffect(() => () => {
     if (sendShortcutTimerRef.current != null) window.clearTimeout(sendShortcutTimerRef.current)
@@ -138,9 +157,8 @@ export default function Composer({ focusKey, onSend, commandHelp, commandHelpLoa
   const submit = () => {
     const t = text.trim()
     if (!canSend) return
-    onSend(t, files)
-    setText('')
-    onFilesChange([])
+    // Sending moves the draft out of the box; a rejected message comes back.
+    onSend(t, files, attachmentPrefix)
     if (fileInputRef.current) fileInputRef.current.value = ''
   }
 
@@ -208,6 +226,28 @@ export default function Composer({ focusKey, onSend, commandHelp, commandHelpLoa
       <div className="composer-card">
         {isCommand && (
           <div className="composer-hint">{t('chat.command.hint')}</div>
+        )}
+        {unsentMessages.map(unsent => (
+          <div className="composer-steering-pending" role="status" key={unsent.id}>
+            <span className="composer-steering-pending-label">{t('chat.compose.unsent')}</span>
+            <span className="composer-steering-pending-text" title={unsent.draft.text}>{unsent.draft.text}</span>
+            <button type="button" onClick={() => composerDrafts.restore(unsent.id)} title={t('chat.compose.unsentRestore')} aria-label={t('chat.compose.unsentRestore')}>
+              <Undo2 aria-hidden="true" size={14} />
+            </button>
+            <button type="button" onClick={() => composerDrafts.delivered(unsent.id)} title={t('chat.compose.unsentDiscard')} aria-label={t('chat.compose.unsentDiscard')}>
+              <X aria-hidden="true" size={14} />
+            </button>
+          </div>
+        ))}
+        {attachmentPrefix !== '' && (
+          <div className="composer-files">
+            <div className="composer-file">
+              <span>{parseAttachmentPrefix(attachmentPrefix)?.attachments.map(attachment => attachment.path).join(', ')}</span>
+              <button type="button" onClick={() => { setAttachmentPrefix(''); composerDrafts.update(draftKey, { attachmentPrefix: '' }) }} title={t('chat.compose.attachmentsRemove')} aria-label={t('chat.compose.attachmentsRemove')}>
+                <X aria-hidden="true" size={14} />
+              </button>
+            </div>
+          </div>
         )}
         {files.length > 0 && (
           <div className="composer-files" aria-live="polite">

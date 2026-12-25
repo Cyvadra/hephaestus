@@ -317,6 +317,10 @@ type ChatMessage struct {
 	// ToolImages stores immutable processed model inputs, hidden from public JSON.
 	ToolImages datatypes.JSON `gorm:"type:jsonb" json:"-"`
 
+	// Steering holds the user instructions that Content of a tool message
+	// carries. Tool output can imitate their markup, so they are recorded here.
+	Steering []string `gorm:"type:text;serializer:json" json:"-"`
+
 	// ToolCallID links a tool-role message back to the assistant
 	// message's tool_calls entry it answers.
 	ToolCallID string `gorm:"size:255"`

@@ -9,6 +9,8 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -368,6 +370,9 @@ type sendMessageResponse struct {
 	// SessionTarget asks the client to navigate to another existing session.
 	// It is set by slash commands and by summarizing up to a message, and does not represent a session write.
 	SessionTarget *command.SessionTarget `json:"session_target,omitempty"`
+	// Draft is text for the input box of SessionTarget: the message that a new
+	// session was cut off before.
+	Draft string `json:"draft,omitempty"`
 	// Message is the persisted final assistant ChatMessage for a chat turn.
 	Message *store.ChatMessage `json:"message,omitempty"`
 	// Metadata carries any plugin-attached data for this turn (e.g.
@@ -478,7 +483,11 @@ func (s *Server) sendMessage(c *gin.Context) {
 
 	result, ok := s.runTurnAndWait(c, sessionID, store.ChatRunMessage, map[string]any{"text": req.Text, "options": req},
 		func(ctx context.Context, onDelta func(chat.StreamEvent)) (*chat.TurnResult, error) {
-			return s.pipeline.Run(ctx, sessionID, req.Text, turnOptions(req, uploadResult, onDelta))
+			opts, err := s.messageTurnOptions(sessionID, req, uploadResult, onDelta)
+			if err != nil {
+				return nil, err
+			}
+			return s.pipeline.Run(ctx, sessionID, req.Text, opts)
 		})
 	if !ok {
 		rollbackUpload(uploadResult)
@@ -590,6 +599,44 @@ func validateMessageRequest(c *gin.Context, req *sendMessageRequest, text string
 		return false
 	}
 	return true
+}
+
+// messageTurnOptions is turnOptions for a user message. A message that is sent
+// again, edited or in another session, names its uploads only in its header:
+// those still on disk are attached again.
+func (s *Server) messageTurnOptions(sessionID uint, req sendMessageRequest, uploadResult *upload.Result, onDelta func(chat.StreamEvent)) (chat.TurnOptions, error) {
+	opts := turnOptions(req, uploadResult, onDelta)
+	attached := make(map[string]bool, len(opts.UploadAttachments))
+	for _, attachment := range opts.UploadAttachments {
+		attached[attachment.Path] = true
+	}
+	var paths []string
+	for _, path := range upload.HeaderPaths(req.Text) {
+		if !attached[path] {
+			paths = append(paths, path)
+		}
+	}
+	if len(paths) == 0 {
+		return opts, nil
+	}
+	sess, err := s.sessions.Get(sessionID)
+	if err != nil {
+		return opts, err
+	}
+	project, err := s.projects.Get(sess.ProjectID)
+	if err != nil {
+		return opts, err
+	}
+	uploads, err := s.sessions.UploadsByPath(sess.ProjectID, paths)
+	if err != nil {
+		return opts, err
+	}
+	for _, attachment := range uploads {
+		if _, err := os.Stat(filepath.Join(s.projects.Path(*project), filepath.FromSlash(attachment.Path))); err == nil {
+			opts.UploadAttachments = append(opts.UploadAttachments, attachment)
+		}
+	}
+	return opts, nil
 }
 
 func turnOptions(req sendMessageRequest, uploadResult *upload.Result, onDelta func(chat.StreamEvent)) chat.TurnOptions {

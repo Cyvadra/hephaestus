@@ -136,6 +136,9 @@ func TestSummarizeUpToForksBeforeTheMessage(t *testing.T) {
 	if result.Summary != "short" {
 		t.Fatalf("summary = %q", result.Summary)
 	}
+	if result.Draft != path[2].Content {
+		t.Fatalf("draft = %q, want the selected message", result.Draft)
+	}
 
 	forked := mustSession(t, p, result.Fork.ID)
 	copied, err := p.sessions.ActivePath(forked)

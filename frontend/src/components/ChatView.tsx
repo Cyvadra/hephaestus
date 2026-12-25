@@ -1,9 +1,9 @@
 import { startIdleDiscovery } from '../lib/idleDiscovery'
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type Dispatch, type DragEvent, type SetStateAction } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, useSyncExternalStore, type Dispatch, type DragEvent, type SetStateAction } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ArrowDown, ChevronDown, ChevronUp, UploadCloud, Zap } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { cancelChatRun, cancelSteering, cancelSubagentRun, clearGoal, createSession, editAssistantMessage, forkSessionAtMessage, getActiveChatRun, getCommandHelp, getConfigurationCatalog, getGoal, getHistory, getSteering, getSubagentRun, listConcierges, putSteering, respondToInteraction, respondToQuestions, sendCommand, setAutomaticApproval, updateSession } from '../api/client'
+import { cancelChatRun, cancelSteering, cancelSubagentRun, clearGoal, createSession, editAssistantMessage, forkSessionAtMessage, getActiveChatRun, getCommandHelp, getConfigurationCatalog, getGoal, getHistory, getSteering, getSubagentRun, isRejection, listConcierges, putSteering, respondToInteraction, respondToQuestions, sendCommand, setAutomaticApproval, updateSession } from '../api/client'
 import { streamBtwQuestion, streamContinue, streamMessage, streamRegenerate, streamRun, streamSummarize, type StreamEvent } from '../api/stream'
 import type { ChatMessage, ChatRun, ConciergeItem, GenerationOptions, HistorySummary, InteractionRequest, PermissionInteractionRequest, QuestionsInteractionRequest, ReasoningEffort, ReplayedMessage, SendMessageResponse, Session, SessionGoal, SessionTarget, SteeringMode, StreamToolCall, SubagentRunDetail, SummarizeDirection, UploadResult } from '../api/types'
 import { activePath, buildById, buildChildrenMap } from '../lib/tree'
@@ -23,6 +23,7 @@ import { isTerminalSubagentStatus } from '../lib/subagentRuns'
 import { conciergeComposerOptions, composerReasoningEffort, rememberWebSearchPreference, sessionOptionOverrides, supportsWebSearch, webSearchSelectable, WEB_TOOL_GROUP, type AuthorizationMode } from '../lib/composerOptions'
 import { useStickToBottom } from '../lib/useStickToBottom'
 import { adjacentUserMessage } from '../lib/userMessageNavigation'
+import { composerDrafts, draftFromMessage, draftKey } from '../lib/composerDraft'
 import { optimisticMessageRedundant, sendOwnsSession } from '../lib/optimisticMessage'
 import i18n from '../i18n'
 
@@ -209,11 +210,20 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   const [commandHelpFailed, setCommandHelpFailed] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [uploadWarnings, setUploadWarnings] = useState<string[]>([])
-  const [pendingFiles, setPendingFiles] = useState<File[]>([])
   const [dragDepth, setDragDepth] = useState(0)
   const [concierges, setConcierges] = useState<ConciergeItem[]>([])
   const [pluginDescriptions, setPluginDescriptions] = useState<Record<string, string>>({})
   const [resolvedSessionId, setResolvedSessionId] = useState<number | null>(sessionId)
+  const composerKey = draftKey(resolvedSessionId, project)
+  const draftRevision = useSyncExternalStore(composerDrafts.subscribe, composerDrafts.getRevision)
+  const [pendingFiles, setPendingFiles] = useState<File[]>([])
+  useLayoutEffect(() => setPendingFiles(composerDrafts.get(composerKey).files), [composerKey, draftRevision])
+  useEffect(() => {
+    // Without a session there is no history that could hold the message.
+    if (resolvedSessionId == null) composerDrafts.reconcile(composerKey, [])
+  }, [composerKey, resolvedSessionId])
+  const [unsentEdit, setUnsentEdit] = useState<{ messageId: number; text: string } | null>(null)
+  const loadedHistoryRef = useRef<{ sessionId: number; messages: ChatMessage[] } | null>(null)
   const [activeSession, setActiveSession] = useState<Session | null>(null)
   const [activeSubagentRun, setActiveSubagentRun] = useState<SubagentRunDetail | null>(null)
   const [headerTitleDraft, setHeaderTitleDraft] = useState('')
@@ -369,6 +379,8 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     setActiveSession(h.session)
     setActiveSubagentRun(run)
     setMessages(h.messages)
+    loadedHistoryRef.current = { sessionId: targetSessionId, messages: h.messages }
+    composerDrafts.reconcile(draftKey(targetSessionId, null), h.messages)
     setSummaries(h.summaries ?? [])
     setGoal(h.goal ?? null)
     // Read at commit time: the run can be acknowledged while this request is in
@@ -389,6 +401,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   }, [])
 
   const showCommandOutcome = useCallback((data: SendMessageResponse, targetSessionId: number) => {
+    if (data.session_target && data.draft) composerDrafts.giveBack(draftKey(data.session_target.id, null), draftFromMessage(data.draft))
     if (data.summary) {
       setSummaryResult({ sessionId: data.session_target?.id ?? targetSessionId, outcome: data.command_response ?? '', text: data.summary })
       setStuck(true)
@@ -594,9 +607,12 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   }, [activeSession, headerTitleDraft, onSessionUpdated, resolvedSessionId])
 
   const handleFilesChange = useCallback((next: File[]) => {
-    if (next.length > 5 || next.some(file => file.size > 50 * 1024 * 1024) || next.reduce((total, file) => total + file.size, 0) > 250 * 1024 * 1024) return
+    // Restoring a message can exceed the limits; removing files must still work.
+    const removing = next.length < pendingFiles.length
+    if (!removing && (next.length > 5 || next.some(file => file.size > 50 * 1024 * 1024) || next.reduce((total, file) => total + file.size, 0) > 250 * 1024 * 1024)) return
     setPendingFiles(next)
-  }, [])
+    composerDrafts.update(composerKey, { files: next })
+  }, [composerKey, pendingFiles])
 
   const toggleSessionSetting = useCallback(async (kind: 'toolgroup' | 'plugin', key: 'tool_groups' | 'plugins', name: string, active: boolean) => {
     if (resolvedSessionId == null || streaming) return false
@@ -722,7 +738,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     const targetSessionId = resolvedSessionId
     if (targetSessionId == null) {
       setError(t('chat.btw.requiresSession'))
-      return
+      return false
     }
     const epoch = viewEpochRef.current
 
@@ -739,14 +755,21 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
 
     try {
       for await (const event of streamBtwQuestion(targetSessionId, question, localLeafId, controller.signal)) {
-        if (controller.signal.aborted || epoch !== viewEpochRef.current || currentSessionRef.current !== targetSessionId) return
+        if (controller.signal.aborted || epoch !== viewEpochRef.current || currentSessionRef.current !== targetSessionId) return true
         if (event.type === 'delta') update(answer => ({ ...answer, text: answer.text + event.data }))
-        else if (event.type === 'error') update(answer => ({ ...answer, status: 'error', error: event.data }))
+        else if (event.type === 'error') {
+          update(answer => ({ ...answer, status: 'error', error: event.data }))
+          return false
+        }
         else if (event.type === 'done') update(answer => ({ ...answer, status: 'done' }))
       }
       update(answer => answer.status === 'streaming' ? { ...answer, status: 'done' } : answer)
+      return true
     } catch (cause) {
-      if (!controller.signal.aborted) update(answer => ({ ...answer, status: 'error', error: String(cause) }))
+      // A dismissed or replaced question was given up on purpose.
+      if (controller.signal.aborted) return true
+      update(answer => ({ ...answer, status: 'error', error: String(cause) }))
+      return false
     } finally {
       if (btwAbortRef.current === controller) btwAbortRef.current = null
     }
@@ -929,7 +952,19 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     }
   }, [resolvedSessionId, activeSession, clearStreamingPresentation])
 
-  const handleSend = useCallback(async (text: string, files: File[] = [], leafOverride?: number | null) => {
+  // Returns whether the server took the message, which includes a run that
+  // fails later: its input is part of the history by then. unsentId names the
+  // composer draft being sent.
+  const handleSend = useCallback(async (text: string, files: File[] = [], leafOverride?: number | null, unsentId?: string): Promise<boolean> => {
+    let delivered = false
+    // A refused message was not stored, whatever the history looks like.
+    const returnRejected = (cause: unknown) => {
+      if (!delivered && unsentId != null && isRejection(cause)) composerDrafts.failed(unsentId)
+    }
+    const markDelivered = () => {
+      delivered = true
+      if (unsentId != null) composerDrafts.delivered(unsentId)
+    }
     // /btw is an ephemeral aside, not a turn. Intercept it before the
     // steering branch so it works while the main run is streaming. Edit-resend
     // passes leafOverride, which keeps edited text from being reinterpreted.
@@ -937,45 +972,51 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     if (btwQuestion !== null && activeSession?.ParentSubagentRunID == null) {
       if (files.length > 0) {
         setError(t('chat.btw.attachmentsUnsupported'))
-        return
+        return false
       }
       if (btwQuestion === '') {
         setError(t('chat.btw.usage'))
-        return
+        return false
       }
-      await askBtwQuestion(btwQuestion)
-      return
+      return askBtwQuestion(btwQuestion)
     }
     // Everything but /stop typed into a live subagent child is steering text.
     const isCommand = text.trimStart().startsWith('/') && activeSession?.ParentSubagentRunID == null
     if (streaming && resolvedSessionId != null && text.trim() === '/stop') {
       await stopActiveRun()
-      return
+      return true
     }
     if (streaming && resolvedSessionId != null && !isCommand) {
+      if (files.length > 0) {
+        setError(t('chat.compose.steeringFilesUnsupported'))
+        return false
+      }
       const targetSessionId = resolvedSessionId
       const epoch = viewEpochRef.current
       try {
         const eventsBefore = steeringEventsRef.current
         const response = await putSteering(targetSessionId, text, steeringMode)
-        if (currentSessionRef.current !== targetSessionId || epoch !== viewEpochRef.current || response.run_id == null) return
+        markDelivered()
+        if (currentSessionRef.current !== targetSessionId || epoch !== viewEpochRef.current || response.run_id == null) return true
         setPendingSteering({ sessionId: targetSessionId, runId: response.run_id, text: response.text ?? text, mode: response.mode ?? steeringMode })
-        setPendingFiles([])
         // A claim may have taken this instruction while the PUT was in
         // flight; the refresh started by that event predates this write and
         // is discarded, so read the server's state once more.
         if (steeringEventsRef.current !== eventsBefore) void refreshSteering(targetSessionId)
       } catch (cause) {
+        returnRejected(cause)
         if (currentSessionRef.current === targetSessionId && epoch === viewEpochRef.current) setError(String(cause))
       }
-      return
+      return delivered
     }
     if (resolvedSessionId == null && text.trimStart().startsWith('/stop')) {
-      return
+      return true
     }
 
     const leafId = leafOverride !== undefined ? leafOverride : localLeafId
     const previousLeafId = localLeafId
+    const previousBranchSelected = selectedBranchRef.current
+    setUnsentEdit(null)
     branchRevisionRef.current++
     selectedBranchRef.current = false
     if (leafOverride !== undefined) setLocalLeafId(leafId ?? null)
@@ -1025,6 +1066,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         setActiveSession(created)
         optionsOwnerRef.current = `session:${created.ID}`
         createdSessionRef.current = created.ID
+        if (unsentId != null) composerDrafts.moveToSession(unsentId, draftKey(created.ID, project))
         setResolvedSessionId(created.ID)
         streamSessionRef.current = created.ID
         onSessionCreated?.(created.ID)
@@ -1036,6 +1078,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
       }
 
       const gen = streamMessage(targetSessionId, text, leafId, files, generationOptions, controller.signal, async run => {
+        markDelivered()
         control.runId = run.id
         // Honor an early Stop even if this view was left while acceptance arrived.
         if (control.stop) await cancelChatRun(run.id)
@@ -1053,7 +1096,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
           setOptimisticUserMessage(message => message == null ? null : { ...message, ID: inputMessageId })
           if (isCurrent()) await loadHistory(targetSessionId!, controller.signal, epoch, true)
         }
-      })
+      }, markDelivered)
       await consumeStream(gen, controller.signal, {
         setStreamingText,
         setStreamingActivities,
@@ -1077,7 +1120,9 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
 			isCurrent,
       })
     } catch (cause) {
+      returnRejected(cause)
       if (leafOverride !== undefined) setLocalLeafId(previousLeafId)
+      if (!delivered) selectedBranchRef.current = previousBranchSelected
       if (!controller.signal.aborted) setError(String(cause))
     } finally {
       if (streamAbortRef.current === controller) streamAbortRef.current = null
@@ -1091,7 +1136,31 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         discoveryWakeRef.current?.()
       }
     }
+    return delivered
   }, [clearStreamingPresentation, resolvedSessionId, selectedConcierge, project, localLeafId, loadHistory, onSessionCreated, onSessionUpdated, handleSteeringUpdated, refreshSteering, onSessionTarget, showCommandOutcome, generationOptions, draftToolGroups, draftPlugins, steeringMode, stopActiveRun, streaming, authorizationMode, activeSession, askBtwQuestion, t, setStuck, settleStream])
+
+  const handleComposerSend = useCallback(async (text: string, files: File[], attachmentPrefix: string) => {
+    const history = loadedHistoryRef.current
+    // Before the history is loaded, an older message with the same text must
+    // not pass for this one.
+    const knownMessageId = resolvedSessionId == null ? 0
+      : history?.sessionId !== resolvedSessionId ? Number.MAX_SAFE_INTEGER
+        : history.messages.reduce((latest, message) => Math.max(latest, message.ID), 0)
+    const unsentId = composerDrafts.send(composerKey, { text, attachmentPrefix, files }, knownMessageId)
+    if (await handleSend(attachmentPrefix + text, files, undefined, unsentId)) composerDrafts.delivered(unsentId)
+    else {
+      // A failed send has just reloaded the history of the session it was for.
+      const latest = loadedHistoryRef.current
+      const sentHere = latest != null && currentSessionRef.current === latest.sessionId && (resolvedSessionId ?? latest.sessionId) === latest.sessionId
+      composerDrafts.failed(unsentId, sentHere ? latest.messages : [])
+    }
+  }, [composerKey, handleSend, resolvedSessionId])
+
+  const handleEditResend = useCallback(async (message: ChatMessage, text: string) => {
+    // Cleared first, so that failing again with the same text reopens the editor.
+    setUnsentEdit(null)
+    if (!await handleSend(text, [], message.ParentMessageID)) setUnsentEdit({ messageId: message.ID, text })
+  }, [handleSend])
 
   const runExistingSessionStream = useCallback(async (
     messageId: number,
@@ -1258,6 +1327,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     const epoch = viewEpochRef.current
     try {
       await cancelSteering(targetSessionId)
+      composerDrafts.giveBack(draftKey(targetSessionId, null), draftFromMessage(pendingSteering.text))
       if (currentSessionRef.current === targetSessionId && epoch === viewEpochRef.current) setPendingSteering(null)
     } catch (cause) {
       try {
@@ -1511,7 +1581,9 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
                       void loadHistory(resolvedSessionId, undefined, undefined, true, false).catch((cause: unknown) => setError(String(cause)))
                     }
                   }}
-                  onEditResend={(newText) => handleSend(newText, [], item.message.ParentMessageID)}
+                  onEditResend={newText => void handleEditResend(item.message, newText)}
+                  unsentEdit={unsentEdit?.messageId === item.message.ID ? unsentEdit.text : undefined}
+                  onEditCancel={() => setUnsentEdit(current => current?.messageId === item.message.ID ? null : current)}
                   onEditAssistant={(content) => handleEditAssistant(item.message.ID, content)}
                   editSaving={editingMessageId === item.message.ID}
                   editDisabled={streaming || editingMessageId != null}
@@ -1597,7 +1669,10 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
       {(!isSubagentSession || subagentRunLive) && <Composer
         steeringOnly={isSubagentSession}
         focusKey={resolvedSessionId == null ? `new:${isChoosingConcierge}` : String(resolvedSessionId)}
-        onSend={(text, files) => handleSend(text, files)}
+        draftKey={composerKey}
+        draftRevision={draftRevision}
+        unsentMessages={composerDrafts.failedMessages(composerKey)}
+        onSend={(text, files, attachmentPrefix) => void handleComposerSend(text, files, attachmentPrefix)}
         commandHelp={commandHelp}
         commandHelpLoading={commandHelpLoading}
         commandHelpFailed={commandHelpFailed}

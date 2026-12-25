@@ -183,7 +183,10 @@ func (s *Server) startChatRun(c *gin.Context) {
 
 // startMessageRun persists the user message and starts the run answering it.
 func (s *Server) startMessageRun(sess *store.Session, req sendMessageRequest, uploadResult *upload.Result, request map[string]any) (*store.ChatRun, error) {
-	opts := turnOptions(req, uploadResult, nil)
+	opts, err := s.messageTurnOptions(sess.ID, req, uploadResult, nil)
+	if err != nil {
+		return nil, err
+	}
 	return s.chatRuns.StartAccepted(sess.ID, sess.ProjectID, store.ChatRunMessage, request, func(tx *gorm.DB, run *store.ChatRun) error {
 		input, err := s.sessions.AcceptMessageTx(tx, sess.ID, sess.ProjectID, req.Text, opts.UploadAttachments, opts.ExpectedLeaf, opts.SelectedLeaf, opts.SelectRoot)
 		if err != nil {

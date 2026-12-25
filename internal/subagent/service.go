@@ -631,7 +631,7 @@ func (s *Service) Shutdown() {
 // notifications is the subagent_events outbox. Failed turns release their
 // leases; abandoned leases expire automatically.
 func (s *Service) notifications() outbox.Table {
-	return outbox.Table{DB: s.db, Model: &store.SubagentEvent{}, SessionColumn: "parent_session_id", Prefix: "Subagent completion (details available from subagent-runs API): "}
+	return outbox.Table{DB: s.db, Model: &store.SubagentEvent{}, SessionColumn: "parent_session_id", Prefix: agent.SubagentCompletionPrefix}
 }
 
 // ClaimNotifications leases unconsumed completion events in durable order.

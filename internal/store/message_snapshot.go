@@ -6,16 +6,17 @@ import (
 )
 
 // MessageSnapshot is internal replay serialization. Public ChatMessage JSON
-// intentionally omits images; durable seeds must opt into preserving them.
+// intentionally omits images and steering; durable seeds must opt into preserving them.
 type MessageSnapshot struct {
 	ChatMessage
 	ToolImages datatypes.JSON `json:"tool_images,omitempty"`
+	Steering   []string       `json:"steering,omitempty"`
 }
 
 func MarshalMessageSnapshot(messages []ChatMessage) ([]byte, error) {
 	snapshots := make([]MessageSnapshot, len(messages))
 	for i, m := range messages {
-		snapshots[i] = MessageSnapshot{ChatMessage: m, ToolImages: m.ToolImages}
+		snapshots[i] = MessageSnapshot{ChatMessage: m, ToolImages: m.ToolImages, Steering: m.Steering}
 	}
 	return json.Marshal(snapshots)
 }
@@ -28,6 +29,7 @@ func UnmarshalMessageSnapshot(data []byte) ([]ChatMessage, error) {
 	for i, s := range snapshots {
 		messages[i] = s.ChatMessage
 		messages[i].ToolImages = s.ToolImages
+		messages[i].Steering = s.Steering
 	}
 	return messages, nil
 }

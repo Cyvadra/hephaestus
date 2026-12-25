@@ -43,6 +43,9 @@ func compressionFixture(t *testing.T, response string) (*Pipeline, *gorm.DB, sto
 		t.Fatal(err)
 	}
 
+	if !strings.Contains(response, "<summary>") {
+		response = "<summary>" + response + "</summary>"
+	}
 	bodyCh := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/models" {
