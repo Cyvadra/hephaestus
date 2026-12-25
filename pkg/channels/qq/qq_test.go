@@ -42,7 +42,8 @@ type retryBot struct {
 	mu       sync.Mutex
 	attempts int
 	failures int
-	done     chan struct{}
+	done     chan struct{} // closed once a connection succeeds
+	stop     chan struct{} // ends the successful connection
 }
 
 func (b *retryBot) Start() error {
@@ -54,10 +55,14 @@ func (b *retryBot) Start() error {
 		return errors.New("connection failed")
 	}
 	close(b.done)
+	<-b.stop
 	return nil
 }
 
-func (*retryBot) Stop() error { return nil }
+func (b *retryBot) Stop() error {
+	close(b.stop)
+	return nil
+}
 
 func (*retryBot) OnCommand(string, message.EventId, goqqrobot.Handler) {}
 func (*retryBot) OnEvent(message.EventId, goqqrobot.Handler)           {}
@@ -142,17 +147,26 @@ func TestDuplicateMessageIDIsIgnored(t *testing.T) {
 	}
 }
 
-func TestStartRetriesConnectionFailure(t *testing.T) {
-	bot := &retryBot{failures: 3, done: make(chan struct{})}
+func TestStartKeepsRetryingUntilStopped(t *testing.T) {
+	// More failures than the send retry budget: reconnecting must not share it.
+	bot := &retryBot{failures: 20, done: make(chan struct{}), stop: make(chan struct{})}
 	channel := &Channel{bot: bot, retries: 3, delay: 0}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if err := channel.Start(ctx); err != nil {
+	if err := channel.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	<-bot.done
-	if bot.attempts != 4 {
-		t.Fatalf("Start attempts = %d, want 4", bot.attempts)
+	select {
+	case <-bot.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("channel gave up reconnecting")
+	}
+	if err := channel.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	bot.mu.Lock()
+	defer bot.mu.Unlock()
+	if bot.attempts != 21 {
+		t.Fatalf("Start attempts = %d, want 21", bot.attempts)
 	}
 }
 

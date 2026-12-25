@@ -33,7 +33,7 @@ require (
 
 require golang.org/x/image v0.45.0
 
-replace github.com/ProgramCX/GoQQBot => github.com/Cyvadra/GoQQBot v0.0.0-20260812211948-aba3cf4b2a34
+replace github.com/ProgramCX/GoQQBot => github.com/Cyvadra/GoQQBot v0.0.0-20261225062551-54901a5e51b5
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect

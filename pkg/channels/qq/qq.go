@@ -53,6 +53,7 @@ type httpClient interface {
 const (
 	defaultRetryCount = 3
 	defaultRetryDelay = 5 * time.Second
+	maxReconnectDelay = time.Minute
 	messageCacheLimit = 1024
 )
 
@@ -149,24 +150,29 @@ func (c *Channel) Stop(context.Context) error {
 	return c.bot.Stop()
 }
 
+// run keeps the inbound connection alive until the channel is stopped. It
+// never gives up: sending uses plain HTTP and would keep working, so a channel
+// without its connection looks healthy while it silently receives nothing.
 func (c *Channel) run(ctx context.Context) {
 	defer c.running.Store(false)
-	for attempt := 0; ; attempt++ {
+	delay := c.delay
+	for {
 		if ctx.Err() != nil || !c.running.Load() {
 			return
 		}
+		startedAt := time.Now()
 		err := c.bot.Start()
-		if err == nil || ctx.Err() != nil || !c.running.Load() {
+		if ctx.Err() != nil || !c.running.Load() {
 			return
 		}
-		if attempt >= c.retries {
-			log.Printf("qq channel: connection failed after %d retries: %v", c.retries, err)
+		if time.Since(startedAt) >= maxReconnectDelay {
+			delay = c.delay
+		}
+		log.Printf("qq channel: connection ended: %v; reconnecting in %s", err, delay)
+		if err := waitRetry(ctx, delay); err != nil {
 			return
 		}
-		log.Printf("qq channel: connection failed: %v; retrying in %s (%d/%d)", err, c.delay, attempt+1, c.retries)
-		if err := waitRetry(ctx, c.delay); err != nil {
-			return
-		}
+		delay = min(delay*2, maxReconnectDelay)
 	}
 }
 
