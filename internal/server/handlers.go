@@ -1048,7 +1048,7 @@ func (s *Server) deleteSession(c *gin.Context) {
 		return
 	}
 	if errors.Is(err, session.ErrSessionBusy) {
-		c.JSON(http.StatusConflict, errorResponse{Error: "cannot delete a session while background work is active"})
+		c.JSON(http.StatusConflict, errorResponse{Error: "cannot delete a session while background work is active; stop its runs and background tasks (/tasks) first"})
 		return
 	}
 	if err != nil {

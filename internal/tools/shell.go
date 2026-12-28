@@ -277,7 +277,7 @@ func (ShellTool) Parameters() map[string]any {
 			"type":        "integer",
 			"minimum":     1,
 			"maximum":     300,
-			"description": "Maximum seconds to wait for output or exit when continuing an interactive session (default 10, or 300 with async).",
+			"description": "Maximum seconds to wait for output or exit when continuing an interactive session (default 10). Ignored with async, where timeout_seconds applies.",
 		},
 		"requires_confirmation": map[string]any{
 			"type":        "boolean",
@@ -291,7 +291,7 @@ func (ShellTool) Parameters() map[string]any {
 			"type":        "integer",
 			"minimum":     1,
 			"maximum":     900,
-			"description": "Maximum seconds to run the command (default 30, or 900 with async). If the work needs more than 900 seconds, run it in a spawn or fork subagent instead when one is available.",
+			"description": "Maximum seconds to run the command (default 30, or 900 with async). With session_id it applies only to async calls, which end the process when it passes. If the work needs more than 900 seconds, run it in a spawn or fork subagent instead when one is available.",
 		},
 	}}
 }
@@ -381,23 +381,7 @@ func (t *ShellTool) run(ctx context.Context, args map[string]any) *toolkit.ToolR
 	if err != nil {
 		return toolkit.ErrorResult("shell: working_directory: " + err.Error())
 	}
-	timeout := t.timeout
-	if toolkit.IsAsync(ctx) {
-		timeout = maxCommandTimeout
-	}
-	defaultTimeout := timeout
-	if value, ok := args["timeout_seconds"].(float64); ok {
-		// A sub-1s value falls back to the tool default rather than becoming
-		// a near-instant timeout; values above the maximum are clamped so a
-		// request for a long wait never gets a shorter one.
-		if value < 1 {
-			timeout = defaultTimeout
-		} else if value > maxCommandTimeout.Seconds() {
-			timeout = maxCommandTimeout
-		} else {
-			timeout = time.Duration(value) * time.Second
-		}
-	}
+	timeout := t.commandTimeout(ctx, args)
 
 	cmd, err := t.backend.interactiveCommand(ctx, command, resolvedWorkingDir)
 	if err != nil {
@@ -419,6 +403,28 @@ func (t *ShellTool) run(ctx context.Context, args map[string]any) *toolkit.ToolR
 	return t.waitForInitialTurn(ctx, sess, timeout)
 }
 
+// commandTimeout returns the call's timeout_seconds or its default.
+func (t *ShellTool) commandTimeout(ctx context.Context, args map[string]any) time.Duration {
+	timeout := t.timeout
+	if toolkit.IsAsync(ctx) {
+		timeout = maxCommandTimeout
+	}
+	// A sub-1s value falls back to the default rather than becoming a
+	// near-instant timeout; values above the maximum are clamped so a request
+	// for a long wait never gets a shorter one.
+	if value, ok := args["timeout_seconds"].(float64); ok && value >= 1 {
+		timeout = min(time.Duration(value)*time.Second, maxCommandTimeout)
+	}
+	return timeout
+}
+
+// pauseResult hands a session waiting for input back to the model.
+func pauseResult(sess *interactiveSession) *toolkit.ToolResult {
+	result := toolkit.SilentResult(formatInteractivePause(sess.id, sess.output.DrainDelta()))
+	result.AwaitingInput = true
+	return result
+}
+
 func (t *ShellTool) waitForInitialTurn(ctx context.Context, sess *interactiveSession, timeout time.Duration) *toolkit.ToolResult {
 	if interrupter, ok := toolkit.InterrupterFromContext(ctx); ok && !sess.isRemote && sess.cmd.Process != nil {
 		process := sess.cmd.Process
@@ -428,6 +434,10 @@ func (t *ShellTool) waitForInitialTurn(ctx context.Context, sess *interactiveSes
 		defer detach()
 	}
 
+	waitingForInput := sess.shouldPauseForInput
+	if toolkit.IsAsync(ctx) {
+		waitingForInput = sess.needsInput
+	}
 	timeoutTimer := time.NewTimer(timeout)
 	defer timeoutTimer.Stop()
 	ticker := time.NewTicker(ptyPollInterval)
@@ -461,7 +471,7 @@ func (t *ShellTool) waitForInitialTurn(ctx context.Context, sess *interactiveSes
 			// New output arrived; keep waiting until it settles.
 
 		case now := <-ticker.C:
-			if sess.shouldPauseForInput(now) {
+			if ctx.Err() == nil && waitingForInput(now) {
 				if t.sessions == nil {
 					sess.terminate(500 * time.Millisecond)
 					return toolkit.ErrorResult("shell: interactive sessions are not configured")
@@ -475,8 +485,7 @@ func (t *ShellTool) waitForInitialTurn(ctx context.Context, sess *interactiveSes
 				// long-running job must not silently lose its timeout.
 				sess.setDeadline(time.Now().Add(timeout - time.Since(sess.startedAt)))
 				sess.output.ClearContext()
-				delta := sess.output.DrainDelta()
-				return toolkit.SilentResult(formatInteractivePause(sess.id, delta))
+				return pauseResult(sess)
 			}
 		}
 	}
@@ -492,6 +501,7 @@ func (t *ShellTool) continueSession(ctx context.Context, sessionID string, args 
 		return toolkit.ErrorResult("shell: " + err.Error())
 	}
 
+	defer sess.beginTurn()()
 	sess.output.SetContext(ctx)
 	defer sess.output.ClearContext()
 
@@ -555,11 +565,16 @@ func (t *ShellTool) continueSession(ctx context.Context, sessionID string, args 
 		}
 	}
 
+	// A background call owns the process: it ends when the process exits,
+	// needs input again, times out or is stopped, never while it still works.
+	async := toolkit.IsAsync(ctx)
 	waitDuration := defaultContinueWait
-	if toolkit.IsAsync(ctx) {
-		waitDuration = maxContinueWait
-	}
-	if value, ok := args["wait_seconds"].(float64); ok && value >= 1 && value <= maxContinueWait.Seconds() {
+	waitingForInput := sess.shouldPauseForInput
+	if async {
+		waitDuration = t.commandTimeout(ctx, args)
+		waitingForInput = sess.needsInput
+		sess.setDeadline(time.Now().Add(waitDuration))
+	} else if value, ok := args["wait_seconds"].(float64); ok && value >= 1 && value <= maxContinueWait.Seconds() {
 		waitDuration = time.Duration(value) * time.Second
 	}
 	if deadline, ok := sess.getDeadline(); ok {
@@ -586,15 +601,19 @@ func (t *ShellTool) continueSession(ctx context.Context, sessionID string, args 
 			return toolkit.SilentResult(delta)
 
 		case <-ctx.Done():
+			if async {
+				sess.terminate(interruptGracePeriod)
+				t.sessions.Delete(sessionID)
+			}
 			return toolkit.ErrorResult(fmt.Sprintf("shell: %v\n%s", ctx.Err(), sess.output.DrainDelta()))
 
 		case <-waitTimer.C:
-			if deadline, ok := sess.getDeadline(); ok && !time.Now().Before(deadline) {
+			if deadline, ok := sess.getDeadline(); async || (ok && !time.Now().Before(deadline)) {
 				sess.terminate(interruptGracePeriod)
 				t.sessions.Delete(sessionID)
 				return toolkit.ErrorResult(fmt.Sprintf("shell: command timed out\n%s", sess.output.DrainDelta()))
 			}
-			return toolkit.SilentResult(formatInteractivePause(sess.id, sess.output.DrainDelta()))
+			return pauseResult(sess)
 
 		case <-sess.notifyCh:
 			gotNewOutput = true
@@ -608,11 +627,17 @@ func (t *ShellTool) continueSession(ctx context.Context, sessionID string, args 
 			// input again; a busy process that has gone quiet (including one
 			// whose only new output is the echoed input) runs until
 			// wait_seconds elapses or it exits.
-			if gotNewOutput && lastOutputAt.After(turnStart) && silence >= ptyContinueSettle && sess.shouldPauseForInput(now) {
-				return toolkit.SilentResult(formatInteractivePause(sess.id, sess.output.DrainDelta()))
+			settled := gotNewOutput && lastOutputAt.After(turnStart) && silence >= ptyContinueSettle
+			if !gotNewOutput {
+				settled = now.Sub(turnStart) >= ptyContinueIdleSettle
 			}
-			if !gotNewOutput && now.Sub(turnStart) >= ptyContinueIdleSettle && sess.shouldPauseForInput(now) {
-				return toolkit.SilentResult(formatInteractivePause(sess.id, sess.output.DrainDelta()))
+			if settled && ctx.Err() == nil && waitingForInput(now) {
+				if async {
+					// As after any answered prompt, the idle timeout and
+					// maximum lifetime govern the paused session.
+					sess.clearDeadline()
+				}
+				return pauseResult(sess)
 			}
 		}
 	}

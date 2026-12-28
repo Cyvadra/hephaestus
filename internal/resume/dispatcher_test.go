@@ -74,3 +74,23 @@ func TestLimited(t *testing.T) {
 		})
 	}
 }
+
+type quietSource struct{ released []uint }
+
+func (*quietSource) ClaimNotifications(uint) ([]agent.Notification, error) {
+	return []agent.Notification{{ID: 5, Text: "cancelled", Quiet: true}}, nil
+}
+func (s *quietSource) ReleaseNotifications(ids []uint) error {
+	s.released = append(s.released, ids...)
+	return nil
+}
+func (*quietSource) PendingSessionIDs() ([]uint, error) { return nil, nil }
+
+func TestQuietNotificationsStartNoTurn(t *testing.T) {
+	source := &quietSource{}
+	// Without services, starting a turn would panic.
+	New(nil, nil, source, nil, nil).Deliver(7)
+	if len(source.released) != 1 || source.released[0] != 5 {
+		t.Fatalf("released = %v", source.released)
+	}
+}

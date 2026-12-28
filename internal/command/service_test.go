@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Cyvadra/hephaestus/internal/interaction"
 	"github.com/Cyvadra/hephaestus/internal/project"
@@ -642,5 +643,36 @@ func TestRegisterCancelReturnsMonotonicIDs(t *testing.T) {
 	second := service.RegisterCancel(1, context.CancelFunc(func() {}))
 	if second <= first {
 		t.Fatalf("registration IDs are not monotonic: %d then %d", first, second)
+	}
+}
+
+type fakeTasks struct{ stopped uint }
+
+func (*fakeTasks) List(uint) ([]store.ToolTask, error) {
+	return []store.ToolTask{{ID: 3, Tool: "shell", Status: store.ToolTaskRunning, Arguments: `{"command":"make"}`, StartedAt: time.Now()}}, nil
+}
+func (f *fakeTasks) Stop(_, taskID uint) error {
+	f.stopped = taskID
+	return nil
+}
+
+func TestTasksCommand(t *testing.T) {
+	service := testService()
+	if _, err := service.ExecuteResult(9, "/tasks"); err == nil {
+		t.Fatal("expected /tasks to fail without a task service")
+	}
+	tasks := &fakeTasks{}
+	service.SetTasks(tasks)
+	result, err := service.ExecuteResult(9, "/tasks")
+	if err != nil || !strings.Contains(result.Response, "#3 shell - running") || !strings.Contains(result.Response, "make") {
+		t.Fatalf("/tasks = %q, %v", result.Response, err)
+	}
+	if _, err := service.ExecuteResult(9, "/tasks stop #3"); err != nil || tasks.stopped != 3 {
+		t.Fatalf("stopped %d, %v", tasks.stopped, err)
+	}
+	for _, text := range []string{"/tasks stop", "/tasks stop x", "/tasks kill 3"} {
+		if _, err := service.ExecuteResult(9, text); err == nil {
+			t.Errorf("%q succeeded", text)
+		}
 	}
 }

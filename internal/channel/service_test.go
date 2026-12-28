@@ -117,7 +117,7 @@ func TestIsStopCommand(t *testing.T) {
 }
 
 func TestIsPriorityCommand(t *testing.T) {
-	for _, input := range []string{"/stop", "/steer go on", "/btw why?", "  /btw   why?"} {
+	for _, input := range []string{"/stop", "/steer go on", "/tasks stop 3", "/btw why?", "  /btw   why?"} {
 		if !isPriorityCommand(input) {
 			t.Errorf("isPriorityCommand(%q) = false", input)
 		}

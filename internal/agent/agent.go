@@ -92,6 +92,8 @@ type Request struct {
 type Notification struct {
 	ID   uint
 	Text string
+	// Quiet notifications join a turn but are no reason to start one.
+	Quiet bool
 }
 
 // Steering is a human instruction injected into one tool result.
@@ -240,9 +242,17 @@ func (r *Runner) Run(ctx context.Context, req Request) (Result, error) {
 
 		var batchDeliveries []toolkit.FileDelivery
 		var batchSteering []Steering
-		messages, toPersist, turn, batchDeliveries, batchSteering = r.runToolCalls(ctx, req, callIndex, allowedTools, toolCalls, messages, toPersist, turn)
+		var batchNotifications []uint
+		messages, toPersist, turn, batchDeliveries, batchSteering, batchNotifications = r.runToolCalls(ctx, req, callIndex, allowedTools, toolCalls, messages, toPersist, turn)
 		deliveries = appendUniqueDeliveries(deliveries, batchDeliveries)
 		steering = append(steering, batchSteering...)
+		for _, id := range batchNotifications {
+			// The tool result already carries this notice's content.
+			if _, ok := injected[id]; !ok {
+				injected[id] = struct{}{}
+				notificationIDs = append(notificationIDs, id)
+			}
+		}
 		if err := ctx.Err(); err != nil {
 			return Result{Messages: toPersist, Deliveries: deliveries, Turn: turn, NotificationIDs: notificationIDs, Steering: steering}, err
 		}
@@ -300,7 +310,7 @@ type toolCallState struct {
 // concurrently, runs the after-phase ToolCall hook for each with its
 // outcome, and appends the resulting tool messages to messages/toPersist in
 // the model's original order for deterministic persistence.
-func (r *Runner) runToolCalls(ctx context.Context, req Request, callIndex int, allowedTools map[string]toolkit.Tool, toolCalls []ds4.ToolCall, messages, toPersist []store.ChatMessage, turn plugin.TurnContext) ([]store.ChatMessage, []store.ChatMessage, plugin.TurnContext, []toolkit.FileDelivery, []Steering) {
+func (r *Runner) runToolCalls(ctx context.Context, req Request, callIndex int, allowedTools map[string]toolkit.Tool, toolCalls []ds4.ToolCall, messages, toPersist []store.ChatMessage, turn plugin.TurnContext) ([]store.ChatMessage, []store.ChatMessage, plugin.TurnContext, []toolkit.FileDelivery, []Steering, []uint) {
 	results := make([]*toolkit.ToolResult, len(toolCalls))
 	sessionScope := req.Scope == toolkit.ScopeSession
 	claimed := make([]*Steering, len(toolCalls))
@@ -520,11 +530,13 @@ func (r *Runner) runToolCalls(ctx context.Context, req Request, callIndex int, a
 
 	var deliveries []toolkit.FileDelivery
 	var claimedSteering []Steering
+	var notificationIDs []uint
 	if force != nil {
 		claimedSteering = append(claimedSteering, *force)
 	}
 	for toolIndex, tc := range toolCalls {
 		result := results[toolIndex]
+		notificationIDs = append(notificationIDs, result.NotificationIDs...)
 		if claimed[toolIndex] != nil {
 			claimedSteering = append(claimedSteering, *claimed[toolIndex])
 		}
@@ -568,7 +580,7 @@ func (r *Runner) runToolCalls(ctx context.Context, req Request, callIndex int, a
 		toPersist = append(toPersist, toolMsg)
 		turn.Messages = messages
 	}
-	return messages, toPersist, turn, deliveries, claimedSteering
+	return messages, toPersist, turn, deliveries, claimedSteering, notificationIDs
 }
 
 const (

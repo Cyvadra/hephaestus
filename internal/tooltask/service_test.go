@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -147,7 +148,7 @@ func TestTaskOutlivesItsTurnAndNotifies(t *testing.T) {
 	}
 }
 
-func TestWaitConsumesTheNotification(t *testing.T) {
+func TestWaitClaimsTheNotification(t *testing.T) {
 	s, db := newService(t)
 	release := make(chan struct{})
 	id := start(t, s, context.Background(), toolkit.AsyncCall{}, func(context.Context) *toolkit.ToolResult {
@@ -163,8 +164,10 @@ func TestWaitConsumesTheNotification(t *testing.T) {
 	if err != nil || task.Status != store.ToolTaskFailed || task.Result != "bad" {
 		t.Fatalf("wait = %+v, %v", task, err)
 	}
-	if len(events(t, db, false)) != 1 || len(events(t, db, true)) != 0 {
-		t.Fatal("the event is still pending, so the result would be delivered twice")
+	// Claimed for the reader, but consumed only once its turn is stored.
+	got := events(t, db, true)
+	if len(got) != 1 || got[0].ClaimedAt == nil || task.NoticeID != got[0].ID {
+		t.Fatalf("notice %d, events %+v", task.NoticeID, got)
 	}
 }
 
@@ -193,8 +196,42 @@ func TestStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	await(t, s, id, store.ToolTaskCancelled)
-	if got := events(t, db, false); len(got) != 0 {
-		t.Fatalf("stopped tasks notified: %+v", got)
+	got := events(t, db, true)
+	if len(got) != 2 || got[0].Kind != store.ToolEventTaskCancelled || got[1].Kind != store.ToolEventTaskCancelled {
+		t.Fatalf("stopped tasks left events %+v", got)
+	}
+}
+
+func TestOutcomeIsRetriedUntilStored(t *testing.T) {
+	oldMin := finishRetryMin
+	finishRetryMin = 10 * time.Millisecond
+	t.Cleanup(func() { finishRetryMin = oldMin })
+	s, db := newService(t)
+	var failures atomic.Int32
+	if err := db.Callback().Update().Before("gorm:update").Register("test:outage", func(tx *gorm.DB) {
+		if failures.Add(1) <= 3 {
+			_ = tx.AddError(errors.New("outage"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id := start(t, s, context.Background(), toolkit.AsyncCall{}, func(context.Context) *toolkit.ToolResult { return toolkit.NewToolResult("ok") })
+	if task := await(t, s, id, store.ToolTaskSucceeded); task.Result != "ok" {
+		t.Fatalf("task = %+v", task)
+	}
+	if len(events(t, db, true)) != 1 {
+		t.Fatal("no completion event")
+	}
+}
+
+func TestAwaitingInputIsNotSuccess(t *testing.T) {
+	s, db := newService(t)
+	id := start(t, s, context.Background(), toolkit.AsyncCall{}, func(context.Context) *toolkit.ToolResult {
+		return &toolkit.ToolResult{ForLLM: "Password:", AwaitingInput: true}
+	})
+	await(t, s, id, store.ToolTaskAwaitingInput)
+	if got := events(t, db, true); len(got) != 1 || got[0].Kind != store.ToolEventTask {
+		t.Fatalf("events = %+v", got)
 	}
 }
 

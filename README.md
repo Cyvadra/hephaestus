@@ -204,6 +204,7 @@ Hover a user message to use **Summarize up to here** (continue in a new session 
 | `/compact` | Compact older conversation history now; skipped when the context is already small and a recent compaction covers it. |
 | `/goal <condition>` | Keep working until the condition holds: each turn is checked against the conversation, and up to 5 turns are started automatically before pausing for your next message. `/goal` shows the status, `/goal clear` removes the goal, and `/stop` pauses it. |
 | `/btw <question>` | Ask an ephemeral side question from the context up to the last completed assistant message. The question and answer are never saved, no tools are available, and it can run while a turn is still streaming. |
+| `/tasks`, `/tasks stop <id>` | List the current Session's background tool calls, or stop one. |
 | `/list <kind>`, `/detail <kind> <id>` | Browse configuration, sessions, Projects, Workflows, and Jobs. |
 | `/switch` | Switch Identity, Concierge, Project, or to another Session. |
 | `/activate`, `/deactivate` | Toggle the current Session's Impressions, Tool Groups, or non-fixed Plugins. |
@@ -259,7 +260,8 @@ Shell is off by default. When enabled, high-risk operations require confirmation
 Tools that may run for minutes (`shell`, `claude_code_run`, `claude_code_continue`) accept `async: true`. The call returns a `task_id` at once and keeps running after the turn ends. Its result is persisted and delivered like a subagent's: a running turn receives it before its next model call, and an idle session starts a new turn to process it. The `tool_task` tool, present whenever such a tool is, lists tasks, reads progress and full results, waits, and stops them.
 
 - Permission is requested before the call moves to the background, while the turn can still show the prompt.
-- A session runs at most 8 background calls. Cancelling a turn stops the calls it started. Calls cut off by a restart are reported as `interrupted`.
+- A session runs at most 8 background calls. Cancelling a turn stops the calls it started; you can also stop one with `/tasks stop <id>`. A stopped call is reported in the Session's next turn without starting one. Calls cut off by a restart are reported as `interrupted`.
+- A background shell command runs until it exits, times out, or is stopped. If it needs input, the call ends as `awaiting_input` with a `session_id` to answer it.
 - `async` is not offered in workflow steps or subagent sessions, which have no later turn to wake.
 - To support it in a new tool, implement `AsyncCapable() bool` and honour context cancellation; the runtime does the rest. Add a `Prepare` method if the tool asks for permission, and call `toolkit.ReportDetail` to keep an id needed to resume stopped work.
 

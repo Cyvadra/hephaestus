@@ -1484,6 +1484,94 @@ const docTemplate = `{
                 }
             }
         },
+        "/sessions/{id}/tool-tasks": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "tool-tasks"
+                ],
+                "summary": "List a session's newest background tool calls",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Session ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/internal_server.toolTaskResponse"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/sessions/{id}/tool-tasks/{taskID}/cancel": {
+            "post": {
+                "description": "The task ends once its tool has returned. The session learns of it in its next turn.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "tool-tasks"
+                ],
+                "summary": "Stop a background tool call",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Session ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Task ID",
+                        "name": "taskID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/subagent-runs/{id}": {
             "get": {
                 "produces": [
@@ -2403,6 +2491,25 @@ const docTemplate = `{
                 "SubagentScheduleForeground"
             ]
         },
+        "github_com_Cyvadra_hephaestus_internal_store.ToolTaskStatus": {
+            "type": "string",
+            "enum": [
+                "running",
+                "succeeded",
+                "failed",
+                "cancelled",
+                "interrupted",
+                "awaiting_input"
+            ],
+            "x-enum-varnames": [
+                "ToolTaskRunning",
+                "ToolTaskSucceeded",
+                "ToolTaskFailed",
+                "ToolTaskCancelled",
+                "ToolTaskInterrupted",
+                "ToolTaskAwaitingInput"
+            ]
+        },
         "github_com_Cyvadra_hephaestus_internal_store.WorkflowRun": {
             "type": "object",
             "properties": {
@@ -3013,6 +3120,32 @@ const docTemplate = `{
                 },
                 "direction": {
                     "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_chat.SummarizeDirection"
+                }
+            }
+        },
+        "internal_server.toolTaskResponse": {
+            "type": "object",
+            "properties": {
+                "arguments": {
+                    "type": "string"
+                },
+                "detail": {
+                    "type": "string"
+                },
+                "finished_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "started_at": {
+                    "type": "string"
+                },
+                "status": {
+                    "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_store.ToolTaskStatus"
+                },
+                "tool": {
+                    "type": "string"
                 }
             }
         },

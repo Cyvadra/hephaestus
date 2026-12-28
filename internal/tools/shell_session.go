@@ -33,7 +33,10 @@ const (
 	ptyContinueIdleSettle = 1500 * time.Millisecond
 	ptyStdinReadSettle    = 1 * time.Second
 	ptyPollInterval       = 100 * time.Millisecond
-	ptyReaderDrainGrace   = 100 * time.Millisecond
+	// ptyAsyncCueSettle is how long a background command must be silent
+	// before output that merely resembles a prompt counts as one.
+	ptyAsyncCueSettle   = 30 * time.Second
+	ptyReaderDrainGrace = 100 * time.Millisecond
 
 	// ptyHupGuard is prefixed to PTY commands so background children ignore
 	// the SIGHUP sent when the PTY master closes.
@@ -74,6 +77,9 @@ type interactiveSession struct {
 	hasOutput bool
 	tail      []byte
 	closed    bool
+	// turns counts the calls currently waiting on the session. The reaper
+	// leaves such a session alone; the call bounds it instead.
+	turns int
 
 	notifyCh     chan struct{}
 	doneCh       chan struct{}
@@ -194,6 +200,19 @@ func (s *interactiveSession) touch() {
 	s.mu.Lock()
 	s.lastActivity = time.Now()
 	s.mu.Unlock()
+}
+
+// beginTurn keeps the reaper away until the returned function is called.
+func (s *interactiveSession) beginTurn() func() {
+	s.mu.Lock()
+	s.turns++
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		s.turns--
+		s.lastActivity = time.Now()
+		s.mu.Unlock()
+	}
 }
 
 func (s *interactiveSession) setDeadline(d time.Time) {
@@ -318,23 +337,60 @@ func (s *interactiveSession) shouldPauseForInput(now time.Time) bool {
 	return false
 }
 
-// looksLikeInteractivePrompt inspects the recent PTY output tail (with ANSI
-// escape sequences stripped) for common interactive prompt patterns.
-func looksLikeInteractivePrompt(raw string) bool {
+// needsInput is the stricter check for background calls. Pausing one hands a
+// still running process back to the model, so text that only resembles a
+// prompt ("Running tests:") is not enough: the process must be reading the
+// terminal or have echo off, or have been silent for long after an explicit
+// cue. Anything else runs until it exits or times out.
+func (s *interactiveSession) needsInput(now time.Time) bool {
+	s.mu.Lock()
+	hasOutput := s.hasOutput
+	silence := now.Sub(s.lastOutputAt)
+	tail := string(s.tail)
+	s.mu.Unlock()
+
+	nonCanonical := false
+	if !s.isRemote {
+		var echoOff bool
+		echoOff, nonCanonical = inspectPTYMode(s.ptmx)
+		// Full-screen programs turn off both; a password prompt only echo.
+		if echoOff && !nonCanonical && silence >= ptyEchoOffSettle {
+			return true
+		}
+		if silence >= ptyStdinReadSettle && foregroundReadingTTY(s.ptmx) {
+			return true
+		}
+	}
+	return hasOutput && silence >= ptyAsyncCueSettle && (nonCanonical || hasExplicitPromptCue(tail))
+}
+
+// hasExplicitPromptCue reports whether the output ends in wording that asks
+// for input, ignoring punctuation that also ends ordinary progress lines.
+func hasExplicitPromptCue(raw string) bool {
+	line := promptFinalLine(cleanPromptTail(raw))
+	if hasPromptCue(line) {
+		return true
+	}
+	return strings.HasSuffix(strings.TrimSpace(line), ":") && (strings.Contains(line, "password") || strings.Contains(line, "passphrase"))
+}
+
+func cleanPromptTail(raw string) string {
 	cleaned := ansiEscapePattern.ReplaceAllString(raw, "")
 	cleaned = strings.ReplaceAll(cleaned, "\r\n", "\n")
-	cleaned = strings.ReplaceAll(cleaned, "\r", "\n")
-	if strings.TrimSpace(cleaned) == "" {
-		return false
-	}
+	return strings.ReplaceAll(cleaned, "\r", "\n")
+}
 
-	// Only the final line matters: a cue scrolled further up the tail is
-	// output the program already moved past.
-	finalLine := strings.TrimRight(cleaned, "\n")
-	if idx := strings.LastIndexByte(finalLine, '\n'); idx >= 0 {
-		finalLine = finalLine[idx+1:]
+// promptFinalLine returns the last line in lower case. Only it matters: a cue
+// scrolled further up the tail is output the program already moved past.
+func promptFinalLine(cleaned string) string {
+	line := strings.TrimRight(cleaned, "\n")
+	if idx := strings.LastIndexByte(line, '\n'); idx >= 0 {
+		line = line[idx+1:]
 	}
-	lower := strings.ToLower(finalLine)
+	return strings.ToLower(line)
+}
+
+func hasPromptCue(lower string) bool {
 	for _, cue := range []string{
 		"[y/n]",
 		"[n/y]",
@@ -348,6 +404,20 @@ func looksLikeInteractivePrompt(raw string) bool {
 		if strings.Contains(lower, cue) {
 			return true
 		}
+	}
+	return false
+}
+
+// looksLikeInteractivePrompt inspects the recent PTY output tail (with ANSI
+// escape sequences stripped) for common interactive prompt patterns.
+func looksLikeInteractivePrompt(raw string) bool {
+	cleaned := cleanPromptTail(raw)
+	if strings.TrimSpace(cleaned) == "" {
+		return false
+	}
+
+	if hasPromptCue(promptFinalLine(cleaned)) {
+		return true
 	}
 
 	// If the output ended with a newline and didn't match an explicit cue above,
@@ -477,7 +547,11 @@ func (m *shellSessionManager) reapExpired(now time.Time) {
 		sess.mu.Lock()
 		idle := now.Sub(sess.lastActivity)
 		age := now.Sub(sess.startedAt)
+		inUse := sess.turns > 0
 		sess.mu.Unlock()
+		if inUse {
+			continue
+		}
 		// An exited session is kept until it goes idle so the model can
 		// still collect its final output and exit status.
 		if idle >= timeout || age >= interactiveSessionMaxLifetime {
@@ -502,6 +576,6 @@ func formatInteractivePause(sessID, output string) string {
 		}
 	}
 	b.WriteString("---\n")
-	fmt.Fprintf(&b, `To continue, call shell with {"session_id": %q, "input": "...\n"} (or "signal": "SIGINT"/"EOF", or "close": true).`, sessID)
+	fmt.Fprintf(&b, `To continue, call shell with {"session_id": %q, "input": "...\n"} (or "signal": "SIGINT"/"EOF", or "close": true). The session is closed after %d minutes without activity.`, sessID, int(interactiveSessionIdleTimeout.Minutes()))
 	return b.String()
 }

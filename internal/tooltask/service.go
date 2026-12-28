@@ -44,6 +44,10 @@ var (
 	// requested through another process.
 	syncInterval = 2 * time.Second
 	waitInterval = 200 * time.Millisecond
+	// finishRetryMin and finishRetryMax pace storing an outcome that could
+	// not be saved.
+	finishRetryMin = time.Second
+	finishRetryMax = 30 * time.Second
 )
 
 // notice is the payload of a completion event.
@@ -63,20 +67,24 @@ type Service struct {
 
 	mu      sync.Mutex
 	closing bool
-	wg      sync.WaitGroup
+	// stopping is closed when closing is set.
+	stopping chan struct{}
+	wg       sync.WaitGroup
 
 	onCompletion func(sessionID uint)
 	onEnded      func(sessionID uint)
 }
 
-func New(db *gorm.DB) *Service { return &Service{db: db, ctrl: runctrl.New()} }
+func New(db *gorm.DB) *Service {
+	return &Service{db: db, ctrl: runctrl.New(), stopping: make(chan struct{})}
+}
 
 // SetOnCompletion registers a callback run once a task's completion event is
 // durable, typically to deliver it.
 func (s *Service) SetOnCompletion(fn func(sessionID uint)) { s.onCompletion = fn }
 
 // SetOnEnded registers a callback run after onCompletion for every task that
-// ended, including stopped ones, which produce no event.
+// ended, including stopped ones, whose event starts no turn.
 func (s *Service) SetOnEnded(fn func(sessionID uint)) { s.onEnded = fn }
 
 // StartAsync implements toolkit.AsyncStarter.
@@ -191,9 +199,32 @@ func (s *Service) execute(ctx context.Context, cancel context.CancelFunc, task *
 		status = store.ToolTaskCancelled
 	case result.IsError:
 		status = store.ToolTaskFailed
+	case result.AwaitingInput:
+		status = store.ToolTaskAwaitingInput
 	}
-	if err := s.finish(task.ID, status, result.ContentForLLM()); err != nil {
-		log.Printf("tooltask: finalize task %d: %v", task.ID, err)
+	s.finishWithRetry(task.ID, status, result.ContentForLLM())
+}
+
+// finishWithRetry stores the outcome, retrying until it succeeds: nothing else
+// ends a task whose process is alive. On shutdown it tries once more and
+// leaves the task to the next leader's Reconcile.
+func (s *Service) finishWithRetry(taskID uint, status store.ToolTaskStatus, result string) {
+	delay := finishRetryMin
+	for {
+		last := s.isClosing()
+		err := s.finish(taskID, status, result)
+		if err == nil {
+			return
+		}
+		log.Printf("tooltask: finalize task %d: %v", taskID, err)
+		if last {
+			return
+		}
+		select {
+		case <-time.After(delay):
+		case <-s.stopping:
+		}
+		delay = min(2*delay, finishRetryMax)
 	}
 }
 
@@ -222,8 +253,8 @@ func (s *Service) isClosing() bool {
 	return s.closing
 }
 
-// finish stores a task's outcome and, unless it was stopped on request, its
-// completion event.
+// finish stores a task's outcome and its completion event. The event of a
+// stopped task waits for the session's next turn instead of starting one.
 func (s *Service) finish(taskID uint, status store.ToolTaskStatus, result string) error {
 	result = transform.SanitizeText(transform.LimitTextBytes(result, maxResultBytes))
 	var task store.ToolTask
@@ -241,9 +272,6 @@ func (s *Service) finish(taskID uint, status store.ToolTaskStatus, result string
 		ended = true
 		if err := tx.First(&task, taskID).Error; err != nil {
 			return err
-		}
-		if status == store.ToolTaskCancelled {
-			return nil
 		}
 		return createEvent(tx, task)
 	}); err != nil {
@@ -270,13 +298,17 @@ func createEvent(tx *gorm.DB, task store.ToolTask) error {
 	if err != nil {
 		return err
 	}
-	return tx.Create(&store.ToolEvent{SessionID: task.SessionID, Kind: store.ToolEventTask, TaskID: &task.ID, Payload: datatypes.JSON(payload)}).Error
+	kind := store.ToolEventTask
+	if task.Status == store.ToolTaskCancelled {
+		kind = store.ToolEventTaskCancelled
+	}
+	return tx.Create(&store.ToolEvent{SessionID: task.SessionID, Kind: kind, TaskID: &task.ID, Payload: datatypes.JSON(payload)}).Error
 }
 
-// List returns a session's newest tasks without their results.
+// List returns a session's newest tasks without their output and results.
 func (s *Service) List(sessionID uint) ([]store.ToolTask, error) {
 	var tasks []store.ToolTask
-	err := s.db.Omit("arguments", "output", "result").Where("session_id = ?", sessionID).Order("id desc").Limit(maxListed).Find(&tasks).Error
+	err := s.db.Omit("output", "result").Where("session_id = ?", sessionID).Order("id desc").Limit(maxListed).Find(&tasks).Error
 	return tasks, err
 }
 
@@ -289,16 +321,22 @@ func (s *Service) get(sessionID, taskID uint) (*store.ToolTask, error) {
 	return &task, err
 }
 
-// Get returns a session's task. Reading a finished task consumes its pending
-// completion event, since the caller now has the result.
+// Get returns a session's task. Reading a finished task claims its pending
+// completion event and returns it as NoticeID, since the caller now has the
+// result. The caller acknowledges it once the result is stored; otherwise the
+// event is delivered after its lease.
 func (s *Service) Get(sessionID, taskID uint) (*store.ToolTask, error) {
 	task, err := s.get(sessionID, taskID)
 	if err != nil || !task.Terminal() {
 		return task, err
 	}
-	now := time.Now()
-	return task, s.db.Model(&store.ToolEvent{}).Where("task_id = ? AND consumed_at IS NULL", taskID).
-		Updates(map[string]any{"consumed_at": &now, "claimed_at": nil}).Error
+	var ids []uint
+	pending := s.db.Model(&store.ToolEvent{}).Where("task_id = ? AND consumed_at IS NULL", taskID)
+	if err := pending.Session(&gorm.Session{}).Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
+		return task, err
+	}
+	task.NoticeID = ids[0]
+	return task, pending.Session(&gorm.Session{}).Update("claimed_at", time.Now()).Error
 }
 
 // Wait returns the task once it ends, or as it is when timeout passes.
@@ -377,7 +415,10 @@ func (s *Service) Active() int { return s.ctrl.Active() }
 // Shutdown stops every task, marking it interrupted, and waits for them.
 func (s *Service) Shutdown() {
 	s.mu.Lock()
-	s.closing = true
+	if !s.closing {
+		s.closing = true
+		close(s.stopping)
+	}
 	s.mu.Unlock()
 	s.ctrl.Shutdown()
 	s.wg.Wait()

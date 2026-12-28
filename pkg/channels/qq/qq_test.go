@@ -106,7 +106,7 @@ func (c *retryHTTPClient) Do(*http.Request) (*http.Response, error) {
 
 func TestSupportedCommands(t *testing.T) {
 	want := []string{
-		"help", "ping", "stop", "steer", "status", "compact", "goal", "btw", "list", "detail",
+		"help", "ping", "stop", "steer", "status", "compact", "goal", "btw", "tasks", "list", "detail",
 		"switch", "activate", "deactivate", "clear", "new", "last", "replay", "edit", "interact",
 	}
 	if !slices.Equal(command.Names(), want) {

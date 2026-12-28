@@ -5,6 +5,7 @@
 package outbox
 
 import (
+	"slices"
 	"time"
 
 	"github.com/Cyvadra/hephaestus/internal/agent"
@@ -29,6 +30,9 @@ type Table struct {
 	// KindPrefixes overrides Prefix by the row's kind column. Nil means the
 	// table has no such column.
 	KindPrefixes map[string]string
+	// QuietKinds are the kinds that do not start a turn on their own. It
+	// requires KindPrefixes.
+	QuietKinds []string
 }
 
 type row struct {
@@ -69,7 +73,7 @@ func (t Table) ClaimNotifications(sessionID uint) ([]agent.Notification, error) 
 		if !ok {
 			prefix = t.Prefix
 		}
-		out[i] = agent.Notification{ID: rows[i].ID, Text: prefix + string(rows[i].Payload)}
+		out[i] = agent.Notification{ID: rows[i].ID, Text: prefix + string(rows[i].Payload), Quiet: slices.Contains(t.QuietKinds, rows[i].Kind)}
 	}
 	return out, nil
 }
@@ -91,9 +95,14 @@ func (t Table) ReleaseNotifications(ids []uint) error {
 	return t.DB.Model(t.Model).Where("id IN ? AND consumed_at IS NULL", ids).Update("claimed_at", nil).Error
 }
 
-// PendingSessionIDs lists sessions with unconsumed events.
+// PendingSessionIDs lists sessions with unconsumed events that may start a
+// turn.
 func (t Table) PendingSessionIDs() ([]uint, error) {
 	var ids []uint
-	err := t.DB.Model(t.Model).Where("consumed_at IS NULL").Distinct().Pluck(t.SessionColumn, &ids).Error
+	query := t.DB.Model(t.Model).Where("consumed_at IS NULL")
+	if len(t.QuietKinds) > 0 {
+		query = query.Where("kind NOT IN ?", t.QuietKinds)
+	}
+	err := query.Distinct().Pluck(t.SessionColumn, &ids).Error
 	return ids, err
 }

@@ -54,7 +54,8 @@ func (s *Service) RecordLateToolResult(result agent.LateToolResult) error {
 
 func (s *Service) notifications() outbox.Table {
 	return outbox.Table{DB: s.db, Model: &store.ToolEvent{}, SessionColumn: "session_id", Prefix: agent.LateToolCompletionPrefix,
-		KindPrefixes: map[string]string{store.ToolEventTask: agent.ToolTaskCompletionPrefix}}
+		KindPrefixes: map[string]string{store.ToolEventTask: agent.ToolTaskCompletionPrefix, store.ToolEventTaskCancelled: agent.ToolTaskCompletionPrefix},
+		QuietKinds:   []string{store.ToolEventTaskCancelled}}
 }
 
 // ClaimNotifications leases unconsumed events for sessionID in order.
@@ -94,6 +95,9 @@ type Source interface {
 // IDs stay far below the tag bit.
 const toolTag = uint(1) << (bits.UintSize - 1)
 
+// NotificationID returns the ID by which Combined knows a tool event.
+func NotificationID(eventID uint) uint { return eventID | toolTag }
+
 // Combined merges subagent and tool notifications into one Source.
 type Combined struct {
 	Subagents Source
@@ -115,7 +119,7 @@ func (c Combined) ClaimNotifications(sessionID uint) ([]agent.Notification, erro
 		return nil, err
 	}
 	for _, notification := range tools {
-		notification.ID |= toolTag
+		notification.ID = NotificationID(notification.ID)
 		notifications = append(notifications, notification)
 	}
 	return notifications, nil

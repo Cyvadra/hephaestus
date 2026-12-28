@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Cyvadra/hephaestus/internal/store"
+	"github.com/Cyvadra/hephaestus/internal/toolevent"
 	"github.com/Cyvadra/hephaestus/internal/toolkit"
 	"github.com/Cyvadra/hephaestus/internal/tooltask"
 	"github.com/Cyvadra/hephaestus/internal/transform"
@@ -117,5 +118,9 @@ func (t ToolTaskTool) Execute(ctx context.Context, args map[string]any) *toolkit
 	case err != nil:
 		return toolkit.ErrorResult("tool_task: " + err.Error())
 	}
-	return jsonResult("tool_task", newToolTaskJSON(*task))
+	result := jsonResult("tool_task", newToolTaskJSON(*task))
+	if task.NoticeID != 0 {
+		result.NotificationIDs = []uint{toolevent.NotificationID(task.NoticeID)}
+	}
+	return result
 }

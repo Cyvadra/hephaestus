@@ -27,6 +27,13 @@ type ToolResult struct {
 	// ArtifactTags exposes local artifact paths back to the LLM when a
 	// tool produced a reusable artifact but did not deliver it yet.
 	ArtifactTags []string
+	// AwaitingInput marks a call that returned while its process still runs
+	// and waits for input, so a background call is not taken for finished work.
+	AwaitingInput bool
+	// NotificationIDs are the claimed completion notices whose content this
+	// result carries. They are acknowledged when the turn that includes the
+	// result is stored, and delivered again when it is not.
+	NotificationIDs []uint
 }
 
 // FileDelivery identifies a file that may be delivered to the user. Path is

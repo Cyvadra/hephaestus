@@ -1,6 +1,7 @@
 package toolevent
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -101,5 +102,28 @@ func TestTaskEventsHaveTheirOwnPrefix(t *testing.T) {
 		if !strings.HasPrefix(got[i].Text, prefix) || !agent.IsGeneratedUserMessage(got[i].Text) {
 			t.Fatalf("notification %d = %q", i, got[i].Text)
 		}
+	}
+}
+
+func TestCancelledTaskEventsAreQuiet(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&store.ToolEvent{}); err != nil {
+		t.Fatal(err)
+	}
+	for i, kind := range []string{store.ToolEventTaskCancelled, store.ToolEventTask, store.ToolEventLate} {
+		if err := db.Create(&store.ToolEvent{SessionID: uint(i + 1), Kind: kind, Payload: []byte("{}")}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	tools := New(db)
+	if ids, err := tools.PendingSessionIDs(); err != nil || len(ids) != 2 || slices.Contains(ids, 1) {
+		t.Fatalf("pending = %v, %v", ids, err)
+	}
+	got, err := tools.ClaimNotifications(1)
+	if err != nil || len(got) != 1 || !got[0].Quiet || !strings.HasPrefix(got[0].Text, agent.ToolTaskCompletionPrefix) {
+		t.Fatalf("claimed %+v, %v", got, err)
 	}
 }

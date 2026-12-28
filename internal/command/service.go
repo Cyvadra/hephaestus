@@ -36,6 +36,7 @@ type Kind string
 const (
 	maxSessionListItems = 20
 	maxHistoryRounds    = 20
+	maxTaskSummaryBytes = 120
 
 	interactionApprove           = "approve"
 	interactionDeny              = "deny"
@@ -74,6 +75,7 @@ type Service struct {
 	compactor           func(context.Context, uint) (string, string, error)
 	sideQuestioner      func(context.Context, uint, string) (string, error)
 	goals               Goals
+	tasks               Tasks
 
 	mu       sync.Mutex
 	lastList map[uint]map[Kind][]string
@@ -91,6 +93,15 @@ type Goals interface {
 	Clear(sessionID uint) (bool, error)
 	Stop(sessionID uint) (bool, error)
 }
+
+// Tasks is the background tool call surface behind /tasks.
+type Tasks interface {
+	List(sessionID uint) ([]store.ToolTask, error)
+	Stop(sessionID, taskID uint) error
+}
+
+// SetTasks registers the background tool call service before serving.
+func (s *Service) SetTasks(tasks Tasks) { s.tasks = tasks }
 
 // SetGoals registers the goal controller before serving.
 func (s *Service) SetGoals(goals Goals) { s.goals = goals }
@@ -233,6 +244,7 @@ var commandDefinitions = []commandDefinition{
 	{name: "compact", help: "compact older conversation context now"},
 	{name: "goal", help: "keep working until a condition holds; without arguments, show the current goal"},
 	{name: "btw", help: "ask an ephemeral side question about the current context; never saved"},
+	{name: "tasks", help: "list background tool calls, or stop one"},
 	{name: "list", help: "list available options (identity|impression|toolgroup|plugin|concierge|session|job|workflow|project)"},
 	{name: "detail", help: "show details of one option"},
 	{name: "switch", help: "switch settings, project, or selected session"},
@@ -323,6 +335,8 @@ func (s *Service) ExecuteResultContext(ctx context.Context, sessionID uint, text
 		response, startText, startAccept, err = s.goal(sessionID, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), name)))
 	case "/btw":
 		response, err = s.sideQuestion(ctx, sessionID, args)
+	case "/tasks":
+		response, err = s.backgroundTasks(sessionID, args)
 	case "/list":
 		response, err = s.list(sessionID, args)
 	case "/detail":
@@ -485,6 +499,8 @@ func formatHelp(definitions []commandDefinition) string {
 			fmt.Fprintf(&b, "/goal [<condition>|clear] - %s\n", definition.help)
 		case "btw":
 			fmt.Fprintf(&b, "/btw <question> - %s\n", definition.help)
+		case "tasks":
+			fmt.Fprintf(&b, "/tasks [stop <id>] - %s\n", definition.help)
 		case "clear", "new":
 			fmt.Fprintf(&b, "/%s [archive] - %s; archive defaults to false\n", definition.name, definition.help)
 		case "last", "replay":
@@ -684,6 +700,49 @@ func (s *Service) goal(sessionID uint, argument string) (response, startText str
 		return "Goal set. It will be checked when the current task ends.", "", nil, nil
 	}
 	return "", startText, accept, nil
+}
+
+const tasksUsage = "command: usage: /tasks [stop <id>]"
+
+// backgroundTasks lists the session's background tool calls or stops one.
+func (s *Service) backgroundTasks(sessionID uint, args []string) (string, error) {
+	if s.tasks == nil {
+		return "", fmt.Errorf("command: background tasks are unavailable")
+	}
+	if len(args) == 0 {
+		tasks, err := s.tasks.List(sessionID)
+		if err != nil {
+			return "", err
+		}
+		if len(tasks) == 0 {
+			return "This session has no background tasks.", nil
+		}
+		var b strings.Builder
+		b.WriteString("Background tasks:\n")
+		for _, task := range tasks {
+			end := time.Now()
+			if task.FinishedAt != nil {
+				end = *task.FinishedAt
+			}
+			summary := strings.Join(strings.Fields(task.Arguments), " ")
+			if len(summary) > maxTaskSummaryBytes {
+				summary = transform.TrimUTF8Prefix(summary, maxTaskSummaryBytes) + "…"
+			}
+			fmt.Fprintf(&b, "#%d %s - %s (%s) %s\n", task.ID, task.Tool, task.Status, end.Sub(task.StartedAt).Round(time.Second), summary)
+		}
+		return strings.TrimSuffix(b.String(), "\n"), nil
+	}
+	if len(args) != 2 || args[0] != "stop" {
+		return "", errors.New(tasksUsage)
+	}
+	id, err := strconv.ParseUint(strings.TrimPrefix(args[1], "#"), 10, 32)
+	if err != nil || id == 0 {
+		return "", errors.New(tasksUsage)
+	}
+	if err := s.tasks.Stop(sessionID, uint(id)); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Stopping background task #%d.", id), nil
 }
 
 // sideQuestion answers /btw from the session's committed context. The

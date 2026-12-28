@@ -64,8 +64,10 @@ func (d *Dispatcher) Deliver(sessionID uint) {
 		return
 	}
 	ids := make([]uint, len(notifications))
+	quiet := true
 	for i := range notifications {
 		ids[i] = notifications[i].ID
+		quiet = quiet && notifications[i].Quiet
 	}
 	release := func() {
 		if err := d.source.ReleaseNotifications(ids); err != nil {
@@ -73,6 +75,11 @@ func (d *Dispatcher) Deliver(sessionID uint) {
 		}
 	}
 
+	if quiet {
+		// Nothing here is worth a turn; the next one picks these up.
+		release()
+		return
+	}
 	sess, err := d.sessions.Get(sessionID)
 	if err != nil {
 		release()

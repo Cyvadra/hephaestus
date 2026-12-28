@@ -115,3 +115,36 @@ func TestRun_AsyncToolCall(t *testing.T) {
 		})
 	}
 }
+
+type noticeTool struct{}
+
+func (noticeTool) Name() string               { return "notice" }
+func (noticeTool) Description() string        { return "" }
+func (noticeTool) Parameters() map[string]any { return map[string]any{"type": "object"} }
+func (noticeTool) Execute(context.Context, map[string]any) *toolkit.ToolResult {
+	return &toolkit.ToolResult{ForLLM: "task result", NotificationIDs: []uint{9}}
+}
+
+func TestRun_NoticeReadByToolIsAcknowledgedOnce(t *testing.T) {
+	fake := &fakeLLM{responses: []*ds4.ChatResponse{
+		respWith([]ds4.ToolCall{toolCall("call-1", "notice", `{}`)}, ""),
+		respWith(nil, "done"),
+	}}
+	turn := plugin.TurnContext{SessionID: 7, Scope: toolkit.ScopeSession, Messages: []store.ChatMessage{{Role: ds4.RoleUser, Content: "hi"}}, Metadata: map[string]any{}}
+	req := sessionRequest(fake, []toolkit.Tool{noticeTool{}}, turn)
+	claims := 0
+	req.ClaimNotifications = func() ([]Notification, error) {
+		if claims++; claims == 1 {
+			return nil, nil
+		}
+		// The lease expired during the turn.
+		return []Notification{{ID: 9, Text: "task result"}}, nil
+	}
+	result, err := testRunner(fake, interaction.NewManager()).Run(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.NotificationIDs) != 1 || result.NotificationIDs[0] != 9 || len(result.Messages) != 3 {
+		t.Fatalf("notifications = %v, messages = %d", result.NotificationIDs, len(result.Messages))
+	}
+}

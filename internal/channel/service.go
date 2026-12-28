@@ -250,7 +250,7 @@ func isStopCommand(text string) bool {
 }
 
 // isPriorityCommand reports whether text must bypass the per-chat queue.
-// /stop and /steer control the run occupying that queue; /btw is an
+// /stop, /steer and /tasks control work already running; /btw is an
 // ephemeral read-only question that should answer while the run continues.
 func isPriorityCommand(text string) bool {
 	fields := strings.Fields(text)
@@ -258,7 +258,7 @@ func isPriorityCommand(text string) bool {
 		return false
 	}
 	switch fields[0] {
-	case "/stop", "/steer", "/btw", "/interact":
+	case "/stop", "/steer", "/tasks", "/btw", "/interact":
 		return true
 	default:
 		return false

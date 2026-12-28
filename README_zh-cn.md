@@ -191,6 +191,7 @@ http://127.0.0.1:5173
 | `/compact` | 立即压缩较早的对话上下文；若上下文已较小且最近已压缩过，则跳过。 |
 | `/goal <条件>` | 持续工作直到条件满足：每轮结束后依据对话内容检查，最多自动继续 5 轮，随后暂停并等待你的下一条消息。`/goal` 查看状态，`/goal clear` 清除目标，`/stop` 暂停目标。 |
 | `/btw <问题>` | 基于截至上一条已完成 assistant message 的上下文追问一次，问答均不落盘、不启用工具，并可在主任务流式输出期间并行执行。 |
+| `/tasks`、`/tasks stop <id>` | 列出当前 Session 的后台工具调用，或停止其中一个。 |
 | `/list <kind>`、`/detail <kind> <id>` | 浏览配置、会话、Project、Workflow 与 Job。 |
 | `/switch` | 切换 Identity、Concierge、Project 或其他 Session。 |
 | `/activate`、`/deactivate` | 调整当前 Session 的 Impression、Tool Group 或非固定 Plugin。 |
@@ -246,7 +247,8 @@ Shell 默认关闭。启用后，高风险操作会要求确认。`/interact aut
 可能运行数分钟的工具（`shell`、`claude_code_run`、`claude_code_continue`）支持 `async: true`：调用立即返回 `task_id`，并在本轮结束后继续运行。结果会持久化，并以与子 Agent 相同的方式回流：运行中的轮次在下一次模型调用前收到，空闲会话则自动开启一轮来处理。只要存在此类工具，就会附带 `tool_task` 工具，用于列出任务、读取进度与完整结果、等待或停止任务。
 
 - 需要授权的调用会在转入后台之前请求授权，此时当前轮次仍能显示提示。
-- 每个会话最多同时运行 8 个后台调用。取消某一轮会停止该轮启动的调用；因重启而中断的调用会以 `interrupted` 状态通知会话。
+- 每个会话最多同时运行 8 个后台调用。取消某一轮会停止该轮启动的调用，也可用 `/tasks stop <id>` 停止单个调用；被停止的调用会在会话的下一轮中告知，但不会为此开启新一轮。因重启而中断的调用会以 `interrupted` 状态通知会话。
+- 后台 shell 命令会一直运行到退出、超时或被停止；若需要输入，则以 `awaiting_input` 状态结束，并附带用于应答的 `session_id`。
 - 工作流步骤与子 Agent 会话没有可供唤醒的后续轮次，因此不提供 `async`。
 - 新工具接入时，实现 `AsyncCapable() bool` 并响应 context 取消即可，其余由运行时处理。需要请求授权的工具再实现 `Prepare`；如需保留恢复工作所用的 ID，可调用 `toolkit.ReportDetail`。
 

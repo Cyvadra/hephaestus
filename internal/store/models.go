@@ -214,6 +214,9 @@ const (
 	ToolTaskFailed      ToolTaskStatus = "failed"
 	ToolTaskCancelled   ToolTaskStatus = "cancelled"
 	ToolTaskInterrupted ToolTaskStatus = "interrupted"
+	// ToolTaskAwaitingInput ends a task whose process still runs but needs
+	// input, which the model supplies with a new call.
+	ToolTaskAwaitingInput ToolTaskStatus = "awaiting_input"
 )
 
 // ToolTask is one tool call running, or having run, in the background.
@@ -239,6 +242,9 @@ type ToolTask struct {
 	FinishedAt *time.Time
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+
+	// NoticeID is the ToolEvent claimed for whoever reads the result, or zero.
+	NoticeID uint `gorm:"-"`
 }
 
 // Terminal reports whether the task has ended.
@@ -248,6 +254,10 @@ func (t ToolTask) Terminal() bool { return t.Status != ToolTaskRunning }
 const (
 	ToolEventLate = ""
 	ToolEventTask = "task"
+	// ToolEventTaskCancelled is a ToolEventTask for a stopped task. It joins
+	// the session's next turn but does not start one, since a user who
+	// cancelled a turn does not want another.
+	ToolEventTaskCancelled = "task_cancelled"
 )
 
 // ToolEvent is a durable session-facing notice that a tool call has finished
@@ -257,7 +267,7 @@ type ToolEvent struct {
 	ID        uint   `gorm:"primaryKey;autoIncrement"`
 	SessionID uint   `gorm:"not null;index:idx_tool_events_pending,priority:1"`
 	Kind      string `gorm:"size:16;not null;default:''"`
-	// TaskID is the ToolTask of a ToolEventTask event.
+	// TaskID is the ToolTask of a task event.
 	TaskID     *uint          `gorm:"uniqueIndex"`
 	Payload    datatypes.JSON `gorm:"type:jsonb;not null"`
 	ClaimedAt  *time.Time     `gorm:"index"`

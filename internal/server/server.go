@@ -44,6 +44,7 @@ type Server struct {
 	jobs       jobRunner
 	chatRuns   *chatrun.Service
 	subagents  subagentRunner
+	toolTasks  toolTaskService
 	goals      command.Goals
 	// streamDoneGrace keeps a workflow-run SSE connection open after the
 	// done event so the client can close its EventSource instead of the
@@ -76,6 +77,9 @@ type Server struct {
 // when HTTPS is terminated in front of Hephaestus, where the request this
 // process sees is plain HTTP and cannot be detected as secure.
 func (s *Server) SetSecureCookies(secure bool) { s.secureCookies = secure }
+
+// SetToolTasks registers the background tool call service before serving.
+func (s *Server) SetToolTasks(tasks toolTaskService) { s.toolTasks = tasks }
 
 // SetVersion records the build version reported by GET /healthz.
 func (s *Server) SetVersion(version string) { s.version = version }
@@ -145,6 +149,8 @@ func New(authService *auth.Service, registries *registry.Store, sessions *sessio
 	api.GET("/chat-runs/:id", s.getChatRun)
 	api.GET("/chat-runs/:id/stream", s.forwardTo(s.ownerByID(chatRunModel)), s.streamChatRun)
 	api.POST("/chat-runs/:id/cancel", s.forwardTo(s.ownerByID(chatRunModel)), s.cancelChatRun)
+	api.GET("/sessions/:id/tool-tasks", s.listToolTasks)
+	api.POST("/sessions/:id/tool-tasks/:taskID/cancel", s.cancelToolTask)
 	api.GET("/sessions/:id/subagent-runs", s.listSubagentRuns)
 	api.GET("/subagent-runs/:id", s.getSubagentRun)
 	api.POST("/subagent-runs/:id/cancel", s.forwardTo(s.ownerByID(subagentRunModel)), s.cancelSubagentRun)

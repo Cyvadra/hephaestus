@@ -373,6 +373,7 @@ func main() {
 	commands.SetRunCanceler(peers.CancelSession)
 	commands.SetSteeringController(peers.PutSteering, peers.CancelSteering)
 	commands.SetGoals(goals)
+	commands.SetTasks(toolTasks)
 	commands.SetCompactor(func(ctx context.Context, sessionID uint) (string, string, error) {
 		if _, err := chatRunSvc.ActiveForSession(sessionID); err == nil {
 			return "", "", fmt.Errorf("command: a run is active for this session; stop it before compacting")
@@ -440,6 +441,7 @@ func main() {
 	srv := server.New(authService, registryStore, sessions, pipeline, commands, projects, uploads, configs, workflowSvc, jobSvc, chatRunSvc, subagentSvc)
 	srv.SetSecureCookies(cfg.CookieSecure)
 	srv.SetGoals(goals)
+	srv.SetToolTasks(toolTasks)
 	srv.SetVersion(version)
 	srv.SetRunOwners(inst)
 	srv.SetPeerToken(inst.ControlToken())
