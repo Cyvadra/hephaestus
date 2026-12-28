@@ -76,8 +76,8 @@ func WithReporter(ctx context.Context, report func(Event)) context.Context {
 // to a client. Tools use this to avoid waiting invisibly in non-streaming
 // request paths.
 func HasReporter(ctx context.Context) bool {
-	_, ok := ctx.Value(reporterKey{}).(func(Event))
-	return ok
+	reporter, ok := ctx.Value(reporterKey{}).(func(Event))
+	return ok && reporter != nil
 }
 
 func report(ctx context.Context, event Event) {

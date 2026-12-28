@@ -517,3 +517,23 @@ func TestAnnounceSteeringClaimEmitsOnlyWhenClaimed(t *testing.T) {
 		t.Fatalf("nil onDelta: %v", err)
 	}
 }
+
+type asyncNamedTool struct{ namedTool }
+
+func (asyncNamedTool) AsyncCapable() bool { return true }
+
+func TestOfferAsyncSkipsSubagentSessions(t *testing.T) {
+	p := &Pipeline{}
+	toolset := []toolkit.Tool{asyncNamedTool{namedTool{"slow"}}}
+	if got := p.offerAsync(store.Session{}, toolset); len(got) != 1 {
+		t.Fatalf("async offered without a control tool: %v", got)
+	}
+	p.SetAsyncControl(namedTool{"tool_task"})
+	if got := p.offerAsync(store.Session{}, toolset); len(got) != 2 || got[1].Name() != "tool_task" {
+		t.Fatalf("root session toolset = %v", got)
+	}
+	run := uint(1)
+	if got := p.offerAsync(store.Session{ParentSubagentRunID: &run}, toolset); len(got) != 1 {
+		t.Fatalf("subagent session toolset = %v", got)
+	}
+}

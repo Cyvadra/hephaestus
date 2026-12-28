@@ -22,6 +22,13 @@ func (r *Registry) Register(t Tool) {
 	if _, dup := r.byName[t.Name()]; dup {
 		panic(fmt.Sprintf("toolkit: duplicate tool name %q", t.Name()))
 	}
+	if isAsyncCapable(t) {
+		if properties, ok := t.Parameters()["properties"].(map[string]any); ok {
+			if _, taken := properties[AsyncParam]; taken {
+				panic(fmt.Sprintf("toolkit: async-capable tool %q defines its own %q argument", t.Name(), AsyncParam))
+			}
+		}
+	}
 	r.byName[t.Name()] = t
 }
 

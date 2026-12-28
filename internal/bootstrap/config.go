@@ -138,6 +138,9 @@ type Config struct {
 	// ChatRunMaxEventBytes caps the streamed payload persisted for one chat
 	// run, as a backstop for emitters that bypass the LLM guard.
 	ChatRunMaxEventBytes int64
+	// MaxAutoResumes caps how many turns background completions may start
+	// back to back without a user message; 0 means no limit.
+	MaxAutoResumes       int
 	EnvironmentLocation  string
 	EnvironmentLatitude  float64
 	EnvironmentLongitude float64
@@ -228,6 +231,7 @@ func Load() (*Config, error) {
 		LLMGuardRatioPercent:            env.float("HEPHAESTUS_LLM_REPETITION_RATIO_PERCENT", 3.9),
 		LLMGuardMaxChannelBytes:         env.int("HEPHAESTUS_LLM_MAX_CHANNEL_BYTES", 8<<20),
 		LLMStreamIdleTimeoutSeconds:     env.int("HEPHAESTUS_LLM_STREAM_IDLE_TIMEOUT_SECONDS", 120),
+		MaxAutoResumes:                  env.int("HEPHAESTUS_MAX_AUTO_RESUMES", 0),
 		ChatRunMaxEventBytes:            env.int64("HEPHAESTUS_CHATRUN_MAX_EVENT_BYTES", 16<<20),
 		EnvironmentLocation:             strings.TrimSpace(os.Getenv("HEPHAESTUS_ENV_LOCATION")),
 		EnvironmentTimezone:             strings.TrimSpace(os.Getenv("HEPHAESTUS_ENV_TIMEZONE")),

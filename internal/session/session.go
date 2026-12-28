@@ -223,6 +223,11 @@ func deleteSessionTree(tx *gorm.DB, sessionID uint) error {
 			return err
 		}
 	}
+	if active == 0 {
+		if err := tx.Model(&store.ToolTask{}).Where("session_id = ? AND status = ?", sessionID, store.ToolTaskRunning).Count(&active).Error; err != nil {
+			return err
+		}
+	}
 	if active > 0 {
 		return ErrSessionBusy
 	}
@@ -252,7 +257,7 @@ func deleteSessionTree(tx *gorm.DB, sessionID uint) error {
 	if err := tx.Where("run_id IN (?)", chatRunIDs).Delete(&store.ChatRunEvent{}).Error; err != nil {
 		return err
 	}
-	for _, model := range []any{&store.SteeringReceipt{}, &store.ChatRun{}, &store.MessageAttachment{}, &store.ChatMessage{}, &store.Compression{}, &store.SessionGoal{}, &store.PluginState{}, &store.ToolAudit{}, &store.ToolEvent{}} {
+	for _, model := range []any{&store.SteeringReceipt{}, &store.ChatRun{}, &store.MessageAttachment{}, &store.ChatMessage{}, &store.Compression{}, &store.SessionGoal{}, &store.PluginState{}, &store.ToolAudit{}, &store.ToolEvent{}, &store.ToolTask{}} {
 		if err := tx.Where("session_id = ?", sessionID).Delete(model).Error; err != nil {
 			return err
 		}

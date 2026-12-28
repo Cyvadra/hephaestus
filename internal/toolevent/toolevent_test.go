@@ -78,3 +78,28 @@ func TestCombinedSourceDeliversLateToolResults(t *testing.T) {
 		t.Fatalf("event = %+v, err = %v", event, err)
 	}
 }
+
+func TestTaskEventsHaveTheirOwnPrefix(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&store.ToolEvent{}); err != nil {
+		t.Fatal(err)
+	}
+	taskID := uint(3)
+	for _, event := range []store.ToolEvent{{SessionID: 7, Payload: []byte("{}")}, {SessionID: 7, Kind: store.ToolEventTask, TaskID: &taskID, Payload: []byte("{}")}} {
+		if err := db.Create(&event).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := New(db).ClaimNotifications(7)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("claimed %+v, %v", got, err)
+	}
+	for i, prefix := range []string{agent.LateToolCompletionPrefix, agent.ToolTaskCompletionPrefix} {
+		if !strings.HasPrefix(got[i].Text, prefix) || !agent.IsGeneratedUserMessage(got[i].Text) {
+			t.Fatalf("notification %d = %q", i, got[i].Text)
+		}
+	}
+}

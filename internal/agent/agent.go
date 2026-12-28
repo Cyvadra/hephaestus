@@ -132,6 +132,7 @@ type Runner struct {
 	db           *gorm.DB
 	notify       *notify.Notifier
 	lateTools    LateToolRecorder
+	asyncTools   toolkit.AsyncStarter
 }
 
 // NewRunner wires the agent runtime to its dependencies. interactions may be
@@ -617,6 +618,10 @@ type LateToolRecorder interface {
 // SetLateToolRecorder enables late-completion notices for abandoned tools.
 func (r *Runner) SetLateToolRecorder(recorder LateToolRecorder) { r.lateTools = recorder }
 
+// SetAsyncStarter enables background tool calls. Without it async calls are
+// refused.
+func (r *Runner) SetAsyncStarter(starter toolkit.AsyncStarter) { r.asyncTools = starter }
+
 // lateToolOutputBytes bounds the output tail kept in a late notice;
 // lateToolFieldBytes bounds its arguments and command.
 const (
@@ -763,6 +768,15 @@ func (r *Runner) executeTool(ctx context.Context, req Request, allowedTools map[
 		}
 	}
 
+	// Only a session's toolset wraps tools in AsyncTool; elsewhere async is an
+	// unknown argument and is rejected as such.
+	async := false
+	var asyncErr error
+	if offered, ok := t.(toolkit.AsyncTool); ok {
+		t = offered.Tool
+		async, asyncErr = toolkit.TakeAsync(args)
+	}
+
 	auditID := r.beginToolAudit(req.Audit, t, tc, args)
 	toolCtx := toolkit.WithSessionID(ctx, req.OwnerID)
 	toolCtx = toolkit.WithTurnMessages(toolCtx, turnMessages)
@@ -778,9 +792,54 @@ func (r *Runner) executeTool(ctx context.Context, req Request, allowedTools map[
 			req.OnInteraction(event)
 		})
 	}
-	result := toolkit.RunTool(toolCtx, t, args)
+	var result *toolkit.ToolResult
+	switch {
+	case asyncErr != nil:
+		result = toolkit.ErrorResult(fmt.Sprintf("invalid arguments for tool %q: %v", tc.Function.Name, asyncErr))
+	case async:
+		started := false
+		if result, started = r.startAsync(toolCtx, req, t, tc, args, auditID); started {
+			// The audit row is completed when the background call ends.
+			return result
+		}
+	default:
+		result = toolkit.RunTool(toolCtx, t, args)
+	}
 	r.finishToolAudit(auditID, tc.Function.Arguments, result)
 	return result
+}
+
+// startAsync moves a tool call to the background. Invalid arguments and
+// refused permissions still fail here, in the calling turn. started reports
+// whether the call is running, in which case it completes its own audit row.
+func (r *Runner) startAsync(ctx context.Context, req Request, t toolkit.Tool, tc ds4.ToolCall, args map[string]any, auditID uint) (result *toolkit.ToolResult, started bool) {
+	if r.asyncTools == nil || req.Audit.SessionID == nil {
+		return toolkit.ErrorResult(fmt.Sprintf("tool %q cannot run in the background here; call it without async", tc.Function.Name)), false
+	}
+	ctx, failure := toolkit.PrepareAsync(ctx, t, args)
+	if failure != nil {
+		return failure, false
+	}
+	call := toolkit.AsyncCall{SessionID: *req.Audit.SessionID, ToolCallID: tc.ID, Tool: tc.Function.Name, Arguments: tc.Function.Arguments}
+	if runID, ok := toolkit.ChatRunIDFromContext(ctx); ok {
+		call.ChatRunID = &runID
+	}
+	// The turn's client and force steers do not reach a background call.
+	ctx = toolkit.WithInterrupter(interaction.WithReporter(ctx, nil), nil)
+	taskID, err := r.asyncTools.StartAsync(ctx, call, func(taskCtx context.Context) *toolkit.ToolResult {
+		result := toolkit.RunTool(taskCtx, t, args)
+		r.finishToolAudit(auditID, tc.Function.Arguments, result)
+		return result
+	})
+	if err != nil {
+		return toolkit.ErrorResult(fmt.Sprintf("tool %q did not start in the background: %v", tc.Function.Name, err)), false
+	}
+	encoded, _ := json.Marshal(map[string]any{
+		"task_id": taskID,
+		"status":  store.ToolTaskRunning,
+		"note":    "Running in the background. The result will be delivered to you automatically; do not poll for it. Continue with other work, or end your turn and you will be woken.",
+	})
+	return toolkit.NewToolResult(string(encoded)), true
 }
 
 func (r *Runner) beginToolAudit(audit AuditOwner, tool toolkit.Tool, tc ds4.ToolCall, args map[string]any) uint {

@@ -28,13 +28,19 @@ func TestDeleteRejectsActiveWork(t *testing.T) {
 				return db.Create(&store.SubagentRun{ParentSessionID: session.ID, ProjectID: session.ProjectID, Mode: store.SubagentModeSpawn, Schedule: store.SubagentScheduleBackground, Status: store.SubagentRunRunning, Label: "active", Prompt: "work"}).Error
 			},
 		},
+		{
+			name: "background tool call",
+			create: func(db *gorm.DB, session store.Session) error {
+				return db.Create(&store.ToolTask{SessionID: session.ID, Tool: "shell", Status: store.ToolTaskRunning}).Error
+			},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := db.AutoMigrate(&store.Project{}, &store.Session{}, &store.ChatRun{}, &store.ChatRunEvent{}, &store.SubagentRun{}, &store.SubagentEvent{}, &store.ChannelBinding{}, &store.ChatMessage{}, &store.MessageAttachment{}, &store.Compression{}, &store.PluginState{}, &store.ToolAudit{}); err != nil {
+			if err := db.AutoMigrate(&store.Project{}, &store.Session{}, &store.ChatRun{}, &store.ChatRunEvent{}, &store.SubagentRun{}, &store.SubagentEvent{}, &store.ChannelBinding{}, &store.ChatMessage{}, &store.MessageAttachment{}, &store.Compression{}, &store.PluginState{}, &store.ToolAudit{}, &store.ToolTask{}); err != nil {
 				t.Fatal(err)
 			}
 			project := store.Project{Name: "delete-test"}

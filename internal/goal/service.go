@@ -382,7 +382,8 @@ func (s *Service) runActive(sessionID uint) (bool, error) {
 	return err == nil, err
 }
 
-// busy reports an active run or background subagents for the session.
+// busy reports an active run, background subagents, or background tool calls
+// for the session.
 func (s *Service) busy(sessionID uint) (bool, error) {
 	if active, err := s.runActive(sessionID); err != nil || active {
 		return active, err
@@ -390,6 +391,10 @@ func (s *Service) busy(sessionID uint) (bool, error) {
 	var count int64
 	err := s.db.Model(&store.SubagentRun{}).Where("parent_session_id = ? AND status IN ?", sessionID,
 		[]store.SubagentRunStatus{store.SubagentRunPending, store.SubagentRunRunning}).Count(&count).Error
+	if err != nil || count > 0 {
+		return count > 0, err
+	}
+	err = s.db.Model(&store.ToolTask{}).Where("session_id = ? AND status = ?", sessionID, store.ToolTaskRunning).Count(&count).Error
 	return count > 0, err
 }
 

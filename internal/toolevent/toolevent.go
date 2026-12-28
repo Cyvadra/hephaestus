@@ -1,5 +1,5 @@
-// Package toolevent records tool calls that finished after a force steer
-// abandoned them, and delivers them to their session as completion
+// Package toolevent records tool calls that finished after their turn moved
+// on (abandoned by a force steer, or started in the background) and delivers them to their session as completion
 // notifications, mirroring subagent completion events.
 package toolevent
 
@@ -53,7 +53,8 @@ func (s *Service) RecordLateToolResult(result agent.LateToolResult) error {
 }
 
 func (s *Service) notifications() outbox.Table {
-	return outbox.Table{DB: s.db, Model: &store.ToolEvent{}, SessionColumn: "session_id", Prefix: agent.LateToolCompletionPrefix}
+	return outbox.Table{DB: s.db, Model: &store.ToolEvent{}, SessionColumn: "session_id", Prefix: agent.LateToolCompletionPrefix,
+		KindPrefixes: map[string]string{store.ToolEventTask: agent.ToolTaskCompletionPrefix}}
 }
 
 // ClaimNotifications leases unconsumed events for sessionID in order.

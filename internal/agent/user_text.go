@@ -6,6 +6,7 @@ import "strings"
 const (
 	SubagentCompletionPrefix = "Subagent completion (details available from subagent-runs API): "
 	LateToolCompletionPrefix = "Late tool completion (a tool call abandoned after a force steer has now finished): "
+	ToolTaskCompletionPrefix = "Background tool completion (more from tool_task with this task_id): "
 	GoalContinuePrefix       = "[Automatic goal check] "
 )
 
@@ -14,7 +15,7 @@ const steeringElsewhereNote = "(The user's steering instruction is attached to a
 // IsGeneratedUserMessage reports whether text is a user-role message that the
 // platform wrote rather than the user.
 func IsGeneratedUserMessage(text string) bool {
-	for _, prefix := range []string{SubagentCompletionPrefix, LateToolCompletionPrefix, GoalContinuePrefix} {
+	for _, prefix := range []string{SubagentCompletionPrefix, LateToolCompletionPrefix, ToolTaskCompletionPrefix, GoalContinuePrefix} {
 		if strings.HasPrefix(text, prefix) {
 			return true
 		}

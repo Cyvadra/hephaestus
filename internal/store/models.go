@@ -205,11 +205,60 @@ type SubagentEvent struct {
 	CreatedAt       time.Time
 }
 
-// ToolEvent is a durable session-facing notice that a tool call abandoned by
-// a force steer has finally finished. It is delivered like SubagentEvent.
+// ToolTaskStatus is the durable lifecycle state of a background tool call.
+type ToolTaskStatus string
+
+const (
+	ToolTaskRunning     ToolTaskStatus = "running"
+	ToolTaskSucceeded   ToolTaskStatus = "succeeded"
+	ToolTaskFailed      ToolTaskStatus = "failed"
+	ToolTaskCancelled   ToolTaskStatus = "cancelled"
+	ToolTaskInterrupted ToolTaskStatus = "interrupted"
+)
+
+// ToolTask is one tool call running, or having run, in the background.
+type ToolTask struct {
+	ID        uint  `gorm:"primaryKey;autoIncrement"`
+	SessionID uint  `gorm:"not null;index:idx_tool_tasks_session_status,priority:1"`
+	ChatRunID *uint `gorm:"index"`
+	// OwnerInstance is the APIInstance executing this task.
+	OwnerInstance string         `gorm:"size:64;index"`
+	Status        ToolTaskStatus `gorm:"size:32;not null;index:idx_tool_tasks_session_status,priority:2;index"`
+	// CancelRequested asks the owning process to stop the task.
+	CancelRequested bool   `gorm:"not null;default:false"`
+	ToolCallID      string `gorm:"size:255"`
+	Tool            string `gorm:"size:255;not null"`
+	Arguments       string `gorm:"type:text"`
+	// Detail is a fact the tool reported early, such as a resumable id.
+	Detail string `gorm:"type:text"`
+	// Output is the tail of the output streamed so far.
+	Output string `gorm:"type:text"`
+	// Result is what the tool returned.
+	Result     string `gorm:"type:text"`
+	StartedAt  time.Time
+	FinishedAt *time.Time
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+// Terminal reports whether the task has ended.
+func (t ToolTask) Terminal() bool { return t.Status != ToolTaskRunning }
+
+// Kinds of ToolEvent. Late completions predate the column and leave it empty.
+const (
+	ToolEventLate = ""
+	ToolEventTask = "task"
+)
+
+// ToolEvent is a durable session-facing notice that a tool call has finished
+// after its turn moved on: one abandoned by a force steer, or a background
+// ToolTask. It is delivered like SubagentEvent.
 type ToolEvent struct {
-	ID         uint           `gorm:"primaryKey;autoIncrement"`
-	SessionID  uint           `gorm:"not null;index:idx_tool_events_pending,priority:1"`
+	ID        uint   `gorm:"primaryKey;autoIncrement"`
+	SessionID uint   `gorm:"not null;index:idx_tool_events_pending,priority:1"`
+	Kind      string `gorm:"size:16;not null;default:''"`
+	// TaskID is the ToolTask of a ToolEventTask event.
+	TaskID     *uint          `gorm:"uniqueIndex"`
 	Payload    datatypes.JSON `gorm:"type:jsonb;not null"`
 	ClaimedAt  *time.Time     `gorm:"index"`
 	ConsumedAt *time.Time     `gorm:"index:idx_tool_events_pending,priority:2"`

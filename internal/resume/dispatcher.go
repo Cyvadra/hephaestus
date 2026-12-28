@@ -1,4 +1,4 @@
-// Package resume delivers background-subagent and late tool completion events to their
+// Package resume delivers background-subagent and tool completion events to their
 // root parent session as durable user messages. It is the delivery half of
 // the completion outbox: when a session is idle it auto-triggers a fresh
 // turn that feeds the completions in; when a turn is already running it
@@ -19,10 +19,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// maxAutoResume bounds how many completion-triggered turns may run back to
-// back without an intervening human turn, preventing a spawn → completion →
-// auto-spawn cascade from consuming unbounded tokens unattended.
-const maxAutoResume = 3
+// maxFailedResumes bounds back-to-back completion-triggered turns that did not
+// succeed. A failed turn returns its completions to the outbox, so without a
+// bound a provider outage or a user's cancellation would restart it forever.
+const maxFailedResumes = 3
 
 // Dispatcher claims pending completion events for a session and, when the
 // session is idle, starts a background turn that persists them as a user
@@ -33,7 +33,14 @@ type Dispatcher struct {
 	source   Source
 	chatRuns *chatrun.Service
 	pipeline *chat.Pipeline
+	// maxResumes bounds back-to-back completion-triggered turns of any
+	// outcome; zero means no limit.
+	maxResumes int
 }
+
+// SetMaxResumes limits how many completion-triggered turns may run back to
+// back without another turn, such as one from the user. Zero means no limit.
+func (d *Dispatcher) SetMaxResumes(limit int) { d.maxResumes = limit }
 
 // Source claims and releases durable completion notifications, e.g. a
 // subagent.Service or a toolevent.Combined.
@@ -71,7 +78,7 @@ func (d *Dispatcher) Deliver(sessionID uint) {
 		release()
 		return
 	}
-	if count, err := d.consecutiveResumes(sessionID); err == nil && count >= maxAutoResume {
+	if limited, err := d.limited(sessionID); err == nil && limited {
 		// Leave the events for the next human turn's steer path.
 		release()
 		return
@@ -104,21 +111,24 @@ func (d *Dispatcher) Deliver(sessionID uint) {
 	}
 }
 
-// consecutiveResumes counts the immediately preceding back-to-back
-// completion-triggered turns for a session.
-func (d *Dispatcher) consecutiveResumes(sessionID uint) (int, error) {
+// limited reports whether completions must wait for the next other turn.
+func (d *Dispatcher) limited(sessionID uint) (bool, error) {
 	var runs []store.ChatRun
-	if err := d.db.Where("session_id = ?", sessionID).Order("id desc").Limit(maxAutoResume + 1).Find(&runs).Error; err != nil {
-		return 0, fmt.Errorf("resume: count runs: %w", err)
+	if err := d.db.Select("kind", "status").Where("session_id = ?", sessionID).Order("id desc").
+		Limit(max(maxFailedResumes, d.maxResumes)).Find(&runs).Error; err != nil {
+		return false, fmt.Errorf("resume: count runs: %w", err)
 	}
-	count := 0
-	for _, r := range runs {
-		if r.Kind != store.ChatRunSubagentResume {
+	resumes, failed := 0, 0
+	for _, run := range runs {
+		if run.Kind != store.ChatRunSubagentResume {
 			break
 		}
-		count++
+		if failed == resumes && run.Status != store.ChatRunSucceeded {
+			failed++
+		}
+		resumes++
 	}
-	return count, nil
+	return failed >= maxFailedResumes || (d.maxResumes > 0 && resumes >= d.maxResumes), nil
 }
 
 // Sweep delivers pending completion events for every session. It is intended

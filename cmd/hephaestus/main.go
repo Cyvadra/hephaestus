@@ -53,6 +53,7 @@ import (
 	"github.com/Cyvadra/hephaestus/internal/toolevent"
 	"github.com/Cyvadra/hephaestus/internal/toolkit"
 	"github.com/Cyvadra/hephaestus/internal/tools"
+	"github.com/Cyvadra/hephaestus/internal/tooltask"
 	"github.com/Cyvadra/hephaestus/internal/upload"
 	"github.com/Cyvadra/hephaestus/internal/workflow"
 	"github.com/Cyvadra/hephaestus/pkg/channels"
@@ -288,12 +289,16 @@ func main() {
 	// Tool calls abandoned by a force steer report back when they finish.
 	toolEvents := toolevent.New(db)
 	agentRunner.SetLateToolRecorder(toolEvents)
+	// Async tool calls run here and report back through the same outbox.
+	toolTasks := tooltask.New(db)
+	agentRunner.SetAsyncStarter(toolTasks)
 	notificationSource := toolevent.Combined{Subagents: subagentSvc, Tools: toolEvents}
 	workflowSvc := workflow.NewService(db, registryStore, toolReg, agentRunner, projects, notifier)
 	jobSvc := job.NewService(db, registryStore, workflowSvc, notifier)
 
 	pipeline := chat.NewPipeline(db, registryStore, toolReg, pluginReg, llmClient, agentRunner, sessions, notifier, projects, interactions)
 	pipeline.SetNotificationSource(notificationSource)
+	pipeline.SetAsyncControl(tools.NewToolTaskTool(toolTasks))
 	chatRunSvc := chatrun.New(db).WithMaxEventBytes(cfg.ChatRunMaxEventBytes)
 	pipeline.SetSteeringSource(chatRunSvc)
 	channelRelay := &channelruntime.Relay{}
@@ -302,6 +307,7 @@ func main() {
 	subagentSvc.SetExecutor(subagentExecutor)
 	subagentSvc.SetLiveChild(subagentExecutor)
 	dispatcher := resume.New(db, sessions, notificationSource, chatRunSvc, pipeline)
+	dispatcher.SetMaxResumes(cfg.MaxAutoResumes)
 	// A draining process must not start fresh turns for completions; the
 	// leader's periodic sweep delivers them from the durable outbox instead.
 	var draining atomic.Bool
@@ -312,6 +318,7 @@ func main() {
 	}
 	subagentSvc.SetOnCompletion(deliver)
 	toolEvents.SetOnRecorded(deliver)
+	toolTasks.SetOnCompletion(deliver)
 	steeringFallback := func(sessionID uint) func(string) chatrun.Execute {
 		return func(text string) chatrun.Execute {
 			return func(turnCtx context.Context, onDelta func(chat.StreamEvent)) (*chatrun.Result, error) {
@@ -338,9 +345,11 @@ func main() {
 	// A cancelled subagent, or one past the resume limit, starts no turn whose
 	// end would check the goal.
 	subagentSvc.SetOnBackgroundEnded(goals.CheckIdle)
+	toolTasks.SetOnEnded(goals.CheckIdle)
 	chatRunSvc.SetOnRunEnded(func(chatRunID, sessionID uint, status store.ChatRunStatus) {
 		if status == store.ChatRunCancelled || status == store.ChatRunInterrupted {
 			subagentSvc.CancelByParentChatRun(chatRunID)
+			toolTasks.CancelByChatRun(chatRunID)
 		}
 		if draining.Load() {
 			// Like completions, a draining process hands new turns to the
@@ -453,6 +462,7 @@ func main() {
 			return errors.Join(
 				workflowSvc.Reconcile(), jobSvc.Reconcile(),
 				chatRunSvc.Reconcile(), subagentSvc.Reconcile(chatRunSvc),
+				toolTasks.Reconcile(),
 				goals.Reconcile(),
 			)
 		},
@@ -497,7 +507,7 @@ func main() {
 			log.Printf("drain: count pending steering: %v", err)
 			pending = 1 // Do not mistake an unavailable database for an empty queue.
 		}
-		return chatRunSvc.Active() + subagentSvc.Active() + workflowSvc.Active() + jobSvc.Active() + pipeline.ActiveSideQuestions() + int(pending)
+		return chatRunSvc.Active() + subagentSvc.Active() + toolTasks.Active() + workflowSvc.Active() + jobSvc.Active() + pipeline.ActiveSideQuestions() + int(pending)
 	}, func() {
 		close(drained)
 		stop()
@@ -507,6 +517,10 @@ func main() {
 		shutdownOnce.Do(func() {
 			workflowSvc.Shutdown()
 			goals.Shutdown()
+			// Before the chat runs: ending those would mark the background
+			// calls they started as cancelled, and their sessions would
+			// never hear of them.
+			toolTasks.Shutdown()
 			chatRunSvc.Shutdown()
 			subagentSvc.Shutdown()
 			jobSvc.Shutdown()

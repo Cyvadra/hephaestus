@@ -95,6 +95,7 @@ func HasOrphanedRuns(db *gorm.DB) (bool, error) {
 	}{
 		{&ChatRun{}, []string{string(ChatRunPending), string(ChatRunRunning), string(ChatRunCancelling)}},
 		{&SubagentRun{}, []string{string(SubagentRunPending), string(SubagentRunRunning)}},
+		{&ToolTask{}, []string{string(ToolTaskRunning)}},
 		{&WorkflowRun{}, []string{string(WorkflowRunPending), string(WorkflowRunRunning)}},
 		{&JobRun{}, []string{string(JobRunPending), string(JobRunRunning)}},
 	}

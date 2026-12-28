@@ -132,6 +132,7 @@ type Pipeline struct {
 	interactions  *interaction.Manager
 	notifications NotificationSource
 	steering      SteeringSource
+	asyncControl  toolkit.Tool
 	postSendCtx   context.Context
 	postSendStop  context.CancelFunc
 	postSendQueue chan postSendTask
@@ -163,6 +164,11 @@ type SteeringSource interface {
 func (p *Pipeline) SetNotificationSource(source NotificationSource) { p.notifications = source }
 
 func (p *Pipeline) SetSteeringSource(source SteeringSource) { p.steering = source }
+
+// SetAsyncControl enables background tool calls in root sessions: tools that
+// support them gain the async argument, and control, which manages the running
+// ones, joins the toolset.
+func (p *Pipeline) SetAsyncControl(control toolkit.Tool) { p.asyncControl = control }
 
 // NewPipeline wires together every dependency a turn needs.
 func NewPipeline(
@@ -303,7 +309,7 @@ func (p *Pipeline) prepare(sessionID uint) (turnPrep, error) {
 		})
 	}
 	toolset = filterChildSessionTools(prep.sess, toolset)
-	prep.toolset = toolset
+	prep.toolset = p.offerAsync(prep.sess, toolset)
 
 	proj, err := p.projects.Get(prep.sess.ProjectID)
 	if err != nil {
@@ -330,6 +336,15 @@ func (p *Pipeline) prepare(sessionID uint) (turnPrep, error) {
 	prep.compRow = compRow
 
 	return prep, nil
+}
+
+// offerAsync adds background execution to toolset. A subagent session ends with
+// its turn, so nothing would be left there to wake.
+func (p *Pipeline) offerAsync(sess store.Session, toolset []toolkit.Tool) []toolkit.Tool {
+	if p.asyncControl == nil || sess.ParentSubagentRunID != nil {
+		return toolset
+	}
+	return toolkit.OfferAsync(toolset, p.asyncControl)
 }
 
 func filterChildSessionTools(sess store.Session, toolset []toolkit.Tool) []toolkit.Tool {

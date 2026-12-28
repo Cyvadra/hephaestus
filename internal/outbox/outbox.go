@@ -26,20 +26,28 @@ type Table struct {
 	Model         any
 	SessionColumn string
 	Prefix        string
+	// KindPrefixes overrides Prefix by the row's kind column. Nil means the
+	// table has no such column.
+	KindPrefixes map[string]string
 }
 
 type row struct {
 	ID      uint
+	Kind    string
 	Payload datatypes.JSON
 }
 
 // ClaimNotifications leases unconsumed events for sessionID in durable order.
 func (t Table) ClaimNotifications(sessionID uint) ([]agent.Notification, error) {
 	var rows []row
+	columns := []string{"id", "payload"}
+	if t.KindPrefixes != nil {
+		columns = append(columns, "kind")
+	}
 	if err := t.DB.Transaction(func(tx *gorm.DB) error {
 		now := time.Now()
 		if err := store.ForUpdate(tx.Model(t.Model), "SKIP LOCKED").
-			Select("id", "payload").
+			Select(columns).
 			Where(t.SessionColumn+" = ? AND consumed_at IS NULL AND (claimed_at IS NULL OR claimed_at < ?)", sessionID, now.Add(-Lease)).
 			Order("id").Find(&rows).Error; err != nil {
 			return err
@@ -57,7 +65,11 @@ func (t Table) ClaimNotifications(sessionID uint) ([]agent.Notification, error) 
 	}
 	out := make([]agent.Notification, len(rows))
 	for i := range rows {
-		out[i] = agent.Notification{ID: rows[i].ID, Text: t.Prefix + string(rows[i].Payload)}
+		prefix, ok := t.KindPrefixes[rows[i].Kind]
+		if !ok {
+			prefix = t.Prefix
+		}
+		out[i] = agent.Notification{ID: rows[i].ID, Text: prefix + string(rows[i].Payload)}
 	}
 	return out, nil
 }

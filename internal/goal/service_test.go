@@ -42,7 +42,7 @@ func newFixture(t *testing.T, evaluate Evaluate) *fixture {
 		t.Fatal(err)
 	}
 	sqlDB.SetMaxOpenConns(1)
-	if err := db.AutoMigrate(&store.Project{}, &store.Session{}, &store.ChatRun{}, &store.ChatRunEvent{}, &store.SteeringReceipt{}, &store.SubagentRun{}, &store.SessionGoal{}); err != nil {
+	if err := db.AutoMigrate(&store.Project{}, &store.Session{}, &store.ChatRun{}, &store.ChatRunEvent{}, &store.SteeringReceipt{}, &store.SubagentRun{}, &store.ToolTask{}, &store.SessionGoal{}); err != nil {
 		t.Fatal(err)
 	}
 	f := &fixture{t: t, db: db, runs: chatrun.New(db), evaluate: evaluate}
