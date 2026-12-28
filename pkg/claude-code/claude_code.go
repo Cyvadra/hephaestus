@@ -96,6 +96,9 @@ type Request struct {
 	SkipPermissions bool
 	// OnProgress receives streamed assistant text.
 	OnProgress func(string)
+	// OnSession receives the id of a new session as soon as the CLI reports
+	// it, so the work can be resumed even if this turn is aborted.
+	OnSession func(string)
 }
 
 // TurnResult is the outcome of one turn.
@@ -253,6 +256,29 @@ func (m *Manager) Run(ctx context.Context, req Request) (*TurnResult, error) {
 	s, err := m.open(ctx, req, "", m.resolve(req))
 	if err != nil {
 		return nil, err
+	}
+	// The id becomes known, and so usable, before the turn ends. Reserve it
+	// so nothing resumes the session in a second process meanwhile.
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	onSession := req.OnSession
+	req.OnSession = func(id string) {
+		if done, err := m.reserve(id); err == nil {
+			release = done
+		}
+		m.mu.Lock()
+		m.remember(id, s.set)
+		if _, ok := m.owners[id]; !ok {
+			m.owners[id] = s.owner
+		}
+		m.mu.Unlock()
+		if onSession != nil {
+			onSession(id)
+		}
 	}
 	return m.finish(ctx, s, req)
 }
@@ -647,6 +673,9 @@ func (m *Manager) turn(ctx context.Context, s *session, req Request) (*TurnResul
 		case *types.SystemMessage:
 			if id, _ := v.Data["session_id"].(string); id != "" && res.SessionID == "" {
 				res.SessionID = id
+				if req.OnSession != nil {
+					req.OnSession(id)
+				}
 			}
 		case *types.AssistantMessage:
 			if v.ParentToolUseID != nil {

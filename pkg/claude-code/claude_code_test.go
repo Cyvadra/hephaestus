@@ -60,6 +60,10 @@ func runFakeCLI() {
 				"subtype": "success", "request_id": msg["request_id"], "response": resp,
 			}})
 		case "user":
+			if strings.Contains(in.Text(), "hang forever") {
+				emit(map[string]any{"type": "system", "subtype": "init", "session_id": "sess-1"})
+				continue
+			}
 			if strings.Contains(in.Text(), "make a plan") {
 				emit(map[string]any{"type": "control_request", "request_id": "perm-1", "request": map[string]any{
 					"subtype": "can_use_tool", "tool_name": "ExitPlanMode", "input": map[string]any{"plan": "1. do it"},
@@ -418,5 +422,43 @@ func TestForkCopiesSettings(t *testing.T) {
 	}
 	if got, want := m.settings[forked], m.settings[res.SessionID]; got != want || got.mode != ModePlan || got.effort != types.EffortHigh {
 		t.Fatalf("fork settings = %+v, want %+v", got, want)
+	}
+}
+
+func TestRunReportsSessionBeforeTurnEnds(t *testing.T) {
+	m := newTestManager(t)
+	cwd := t.TempDir()
+	seedSession(t, m, cwd, "sess-1")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ids := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.Run(ctx, Request{Owner: 1, Cwd: cwd, Prompt: "hang forever", Mode: ModePlan, OnSession: func(id string) { ids <- id }})
+		done <- err
+	}()
+	select {
+	case id := <-ids:
+		if id != "sess-1" {
+			t.Fatalf("session id = %q", id)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("session id was not reported during the turn")
+	}
+	// The id is public now, but a second process must not resume it yet.
+	if _, err := m.Continue(ctx, Request{Owner: 1, Cwd: cwd, SessionID: "sess-1", Prompt: "hi"}); !errors.Is(err, ErrSessionBusy) {
+		t.Fatalf("continue during run: %v, want ErrSessionBusy", err)
+	}
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("aborted run succeeded")
+	}
+	// The aborted session keeps its mode and owner.
+	if _, err := m.Continue(context.Background(), Request{Owner: 2, Cwd: cwd, SessionID: "sess-1", Prompt: "hi"}); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("continue by another owner: %v, want ErrSessionNotFound", err)
+	}
+	res, err := m.Continue(context.Background(), Request{Owner: 1, Cwd: cwd, SessionID: "sess-1", Prompt: "hi"})
+	if err != nil || res.Mode != ModePlan {
+		t.Fatalf("continue after abort = %+v, %v", res, err)
 	}
 }

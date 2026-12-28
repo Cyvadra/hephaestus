@@ -59,6 +59,8 @@ type claudeCodeTool struct {
 	properties  map[string]any
 	required    []string
 	audited     bool
+	// async marks a tool that runs a whole turn and may take minutes.
+	async bool
 	// noPath marks a tool that does not work in a directory.
 	noPath  bool
 	config  ClaudeCodeConfig
@@ -71,6 +73,7 @@ func (t *claudeCodeTool) Description() string { return t.description }
 func (t *claudeCodeTool) Audited() bool       { return t.audited }
 func (t *claudeCodeTool) Available() bool     { return t.config.Enabled && t.service != nil }
 func (t *claudeCodeTool) Delegating()         {}
+func (t *claudeCodeTool) AsyncCapable() bool  { return t.async }
 
 func (t *claudeCodeTool) Parameters() map[string]any {
 	props := map[string]any{}
@@ -175,6 +178,10 @@ func (t *claudeCodeTool) turnArgs(ctx context.Context, args map[string]any, cwd 
 	// What execute may do is the operator's decision, made on every call.
 	req.SkipPermissions = t.config.AllowSkipPermissions || toolkit.AutoApproveFromContext(ctx)
 	req.OnProgress = func(chunk string) { toolkit.ReportOutput(ctx, chunk) }
+	req.OnSession = func(id string) { toolkit.ReportDetail(ctx, "Claude Code session_id: "+id) }
+	if req.SessionID != "" {
+		req.OnSession(req.SessionID)
+	}
 	return req, nil
 }
 
@@ -333,11 +340,12 @@ var (
 // NewClaudeCodeTools returns the claude_code_* tools backed by service.
 func NewClaudeCodeTools(service ClaudeCodeService, config ClaudeCodeConfig) []toolkit.Tool {
 	mk := func(name, description string, audited bool, props map[string]any, required []string, run func(*claudeCodeTool, context.Context, map[string]any, string) *toolkit.ToolResult) toolkit.Tool {
-		return &claudeCodeTool{name: name, description: description, audited: audited, properties: props, required: required, config: config, service: service, run: run}
+		return &claudeCodeTool{name: name, description: description, audited: audited, properties: props, required: required, config: config, service: service, run: run,
+			async: name == "claude_code_run" || name == "claude_code_continue"}
 	}
 	return []toolkit.Tool{
 		mk("claude_code_run",
-			"Hand a coding task to Claude Code, a coding agent that reads, edits and runs code in a directory. Starts a new session and runs its first turn. Use mode=plan to get a plan for review before anything is changed. Returns a session_id for follow-up turns with claude_code_continue.",
+			"Hand a coding task to Claude Code, a coding agent that reads, edits and runs code in a directory. Starts a new session and runs its first turn. Use mode=plan to get a plan for review before anything is changed. Returns a session_id for follow-up turns with claude_code_continue. Turns often take minutes: set async=true unless this response needs the result.",
 			true,
 			map[string]any{
 				"prompt": map[string]any{"type": "string", "description": "The task. Claude Code sees none of your conversation, so state the goal and why it matters, who or what uses the result, known constraints, and how you will judge it done. Leave the choice of implementation to Claude Code."},
@@ -357,7 +365,7 @@ func NewClaudeCodeTools(service ClaudeCodeService, config ClaudeCodeConfig) []to
 				return t.turnResult(t.service.Run(ctx, req))
 			}),
 		mk("claude_code_continue",
-			"Send the next turn to an existing Claude Code session. The session keeps its mode and effort unless you pass new ones; its model is fixed when the session is created. To approve a plan, continue with mode=execute; to revise it, continue with your feedback.",
+			"Send the next turn to an existing Claude Code session. The session keeps its mode and effort unless you pass new ones; its model is fixed when the session is created. To approve a plan, continue with mode=execute; to revise it, continue with your feedback. Set async=true unless this response needs the result.",
 			true,
 			map[string]any{
 				"session_id": claudeCodeSessionParam,
@@ -452,7 +460,7 @@ func NewClaudeCodeTools(service ClaudeCodeService, config ClaudeCodeConfig) []to
 				return jsonResult(t.name, map[string]any{"session_id": newID, "forked_from": id})
 			}),
 		mk("claude_code_stop",
-			"Interrupt a running Claude Code session and shut its process down. The session stays on disk and can be continued later.",
+			"Interrupt a running Claude Code session and shut its process down. The session stays on disk and can be continued later. To stop a turn started with async=true, use tool_task instead.",
 			false,
 			map[string]any{"session_id": claudeCodeSessionParam}, []string{"session_id"},
 			func(t *claudeCodeTool, ctx context.Context, args map[string]any, cwd string) *toolkit.ToolResult {
