@@ -813,3 +813,27 @@ func TestCallRetriesRetryableHTTPStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestModelDiscoveryIsRetried(t *testing.T) {
+	for _, retries := range []int{0, 1} {
+		var lists atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/models" {
+				if lists.Add(1) == 1 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				writeModelList(w)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}`))
+		}))
+		client := NewWithBaseURL("test", server.URL).WithMaxRetries(retries)
+		_, err := client.Call(context.Background(), registry.Identity{}, []store.ChatMessage{{Role: ds4.RoleUser, Content: "Hello"}}, nil)
+		server.Close()
+		if (err != nil) != (retries == 0) || lists.Load() != int32(retries+1) {
+			t.Fatalf("retries %d: err = %v, model requests = %d", retries, err, lists.Load())
+		}
+	}
+}

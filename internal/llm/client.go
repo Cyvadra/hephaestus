@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/Cyvadra/ds4"
@@ -44,14 +46,67 @@ const DefaultMaxRetries = 2
 // a Retry-After hint.
 const maxRetryDelay = 30 * time.Second
 
+// discoveryBackoff is the wait before the first model discovery retry. It
+// doubles for each further one.
+const discoveryBackoff = 500 * time.Millisecond
+
 type idleResetKey struct{}
 
 // attemptTransport restarts the stream idle timer carried by a request's
 // context for every HTTP attempt, so failed attempts and the waits between
 // them do not use up the time the next attempt has to deliver data.
-type attemptTransport struct{ base http.RoundTripper }
+//
+// It also retries model discovery, which ds4 sends once, outside its own
+// retry budget.
+type attemptTransport struct {
+	base             http.RoundTripper
+	discoveryRetries *atomic.Int32
+}
 
 func (t attemptTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method != http.MethodGet || !strings.HasSuffix(req.URL.Path, "/models") {
+		return t.attempt(req)
+	}
+	for n := 0; ; n++ {
+		resp, err := t.attempt(req)
+		if n >= int(t.discoveryRetries.Load()) || !isRetryableDiscovery(req.Context(), resp, err) {
+			return resp, err
+		}
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		select {
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		case <-time.After(discoveryBackoff << n):
+		}
+	}
+}
+
+// isRetryableDiscovery matches the failures ds4 retries for model requests.
+func isRetryableDiscovery(ctx context.Context, resp *http.Response, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if err == nil {
+		switch resp.StatusCode {
+		case http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable, 529:
+			return true
+		}
+		return false
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return !dnsErr.IsNotFound && (dnsErr.IsTemporary || dnsErr.IsTimeout)
+	}
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func (t attemptTransport) attempt(req *http.Request) (*http.Response, error) {
 	reset, ok := req.Context().Value(idleResetKey{}).(func(extra time.Duration))
 	if !ok {
 		return t.base.RoundTrip(req)
@@ -77,8 +132,10 @@ var ErrStreamIdle = errors.New("llm: stream idle timeout")
 
 // Client wraps a ds4.Client with Identity-aware request building.
 type Client struct {
-	ds4   *ds4.Client
-	guard GuardConfig
+	ds4 *ds4.Client
+	// discoveryRetries is shared with the transport of ds4's HTTP client.
+	discoveryRetries *atomic.Int32
+	guard            GuardConfig
 	// streamIdle is the per-chunk idle limit for streamed responses. Zero
 	// means DefaultStreamIdleTimeout; negative disables the watchdog.
 	streamIdle time.Duration
@@ -101,6 +158,7 @@ func (c *Client) WithMaxRetries(n int) *Client {
 		n = 0
 	}
 	c.ds4.WithRetry(n)
+	c.discoveryRetries.Store(int32(n))
 	return c
 }
 
@@ -138,9 +196,16 @@ var (
 // establishing a request does not fail the turn; streams that have already
 // opened are not retried.
 func newDS4Client(apiKey string) *ds4.Client {
-	return ds4.New(apiKey).
+	return newClient(apiKey).ds4
+}
+
+// newClient wraps the client described at newDS4Client.
+func newClient(apiKey string) *Client {
+	retries := &atomic.Int32{}
+	retries.Store(DefaultMaxRetries)
+	client := ds4.New(apiKey).
 		WithRetry(DefaultMaxRetries).
-		WithHTTPClient(&http.Client{Transport: attemptTransport{&http.Transport{
+		WithHTTPClient(&http.Client{Transport: attemptTransport{discoveryRetries: retries, base: &http.Transport{
 			Proxy: netproxy.Func,
 			DialContext: (&net.Dialer{
 				Timeout:   30 * time.Second,
@@ -152,21 +217,22 @@ func newDS4Client(apiKey string) *ds4.Client {
 		WithOfficialProtocol(ds4.ProtocolChat).
 		WithLocalProtocol(ds4.ProtocolChat).
 		WithAnthropicProtocol(ds4.ProtocolAnthropic)
+	return &Client{ds4: client, discoveryRetries: retries}
 }
 
 // New creates a Client authenticated with apiKey.
 func New(apiKey string) *Client {
-	return &Client{ds4: newDS4Client(apiKey)}
+	return newClient(apiKey)
 }
 
 // NewWithLocalModel creates a Client that also routes model names advertised
 // by a local OpenAI-compatible endpoint to that endpoint.
 func NewWithLocalModel(apiKey, localURL, localAPIKey string) *Client {
-	client := newDS4Client(apiKey)
+	client := newClient(apiKey)
 	if localURL != "" {
-		client.WithLocalKey(localAPIKey).WithLocalURL(localURL)
+		client.ds4.WithLocalKey(localAPIKey).WithLocalURL(localURL)
 	}
-	return &Client{ds4: client}
+	return client
 }
 
 // WithAnthropic adds an Anthropic Messages API backend at url (excluding the
@@ -190,7 +256,9 @@ func (c *Client) WithAnthropic(url, apiKey, workspace string, models []string) *
 // requests to baseURL instead of the provider default. It exists for
 // self-hosted endpoints and for tests that point at a stub server.
 func NewWithBaseURL(apiKey, baseURL string) *Client {
-	return &Client{ds4: newDS4Client(apiKey).WithBaseURL(baseURL)}
+	client := newClient(apiKey)
+	client.ds4.WithBaseURL(baseURL)
+	return client
 }
 
 // Call sends messages (in order) to the model configured by identity,

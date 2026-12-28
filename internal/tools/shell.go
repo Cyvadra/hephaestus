@@ -293,7 +293,7 @@ func (t ShellTool) Parameters() map[string]any {
 		"timeout_seconds": map[string]any{
 			"type":    "integer",
 			"minimum": 1,
-			"description": fmt.Sprintf("Maximum seconds to run the command before it is terminated. Default %d, at most %d; with async=true, default %d, at most %d, so set it explicitly for longer background work. With session_id it applies only to async calls, which end the process when it passes.",
+			"description": fmt.Sprintf("Maximum seconds to run the command before it is terminated. Default %d, at most %d; where async=true is offered, it allows default %d, at most %d, so set it explicitly for longer background work. With session_id it applies only to async calls, which end the process when it passes.",
 				int(t.timeout.Seconds()), int(maxSyncCommandTimeout.Seconds()), int(defaultAsyncCommandTimeout.Seconds()), int(maxAsyncCommandTimeout.Seconds())),
 		},
 	}}
@@ -429,7 +429,7 @@ func (t *ShellTool) commandTimeout(ctx context.Context, args map[string]any) (ti
 			if toolkit.IsAsync(ctx) {
 				return 0, fmt.Errorf("timeout_seconds exceeds the limit of %d for background calls", int(limit.Seconds()))
 			}
-			return 0, fmt.Errorf("timeout_seconds exceeds the limit of %d; use async=true for longer runs", int(limit.Seconds()))
+			return 0, fmt.Errorf("timeout_seconds exceeds the limit of %d; where async is offered, use async=true for longer runs", int(limit.Seconds()))
 		}
 		timeout = time.Duration(value) * time.Second
 	}
@@ -565,7 +565,7 @@ func (t *ShellTool) continueSession(ctx context.Context, sessionID string, args 
 	}
 
 	sess.touch()
-	if deadline, ok := sess.getDeadline(); ok && input == "" && !time.Now().Before(deadline) {
+	if deadline, ok := sess.getDeadline(); ok && input == "" && !toolkit.IsAsync(ctx) && !time.Now().Before(deadline) {
 		sess.terminate(interruptGracePeriod)
 		t.sessions.Delete(sessionID)
 		return toolkit.ErrorResult(fmt.Sprintf("shell: command timed out\n%s", sess.output.DrainDelta()))

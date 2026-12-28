@@ -261,7 +261,7 @@ Tools that may run for minutes (`shell`, `claude_code_run`, `claude_code_continu
 
 - Permission is requested before the call moves to the background, while the turn can still show the prompt.
 - A session runs at most 8 background calls. Cancelling a turn stops the calls it started; you can also stop one with `/tasks stop <id>`. A stopped call is reported in the Session's next turn without starting one. Calls cut off by a restart are reported as `interrupted`.
-- A deploy interrupts background calls still running after `HEPHAESTUS_DRAIN_TIMEOUT_SECONDS` (30 minutes by default). Raise it if longer work must survive deploys; the replaced process then stays up until that work ends or the limit passes.
+- A deploy interrupts background calls still running after `HEPHAESTUS_DRAIN_TIMEOUT_SECONDS` (30 minutes by default). Raise it if longer work must survive a deploy; the replaced process then stays up until that work ends or the limit passes. It survives only one deploy: deploying again while that process is still draining restarts its slot and interrupts what is left.
 - A background shell command runs until it exits, times out (15 minutes unless `timeout_seconds` is set, at most 12 hours), or is stopped. If it needs input, the call ends as `awaiting_input` with a `session_id` to answer it.
 - `async` is not offered in workflow steps or subagent sessions, which have no later turn to wake.
 - To support it in a new tool, implement `AsyncCapable() bool` and honour context cancellation; the runtime does the rest. Add a `Prepare` method if the tool asks for permission, and call `toolkit.ReportDetail` to keep an id needed to resume stopped work.

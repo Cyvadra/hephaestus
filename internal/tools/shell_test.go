@@ -497,6 +497,29 @@ func TestShellSessionLifetimeStartsAtPauseAndCloseIgnoresTimeout(t *testing.T) {
 	}
 }
 
+func TestShellAsyncContinueReplacesExpiredDeadline(t *testing.T) {
+	tool := NewShellTool(true, 0)
+	defer tool.Close()
+	ctx, _ := projectTestContext(t)
+	if result := tool.Execute(ctx, map[string]any{"command": "read -p 'Continue? [y/n] ' x; echo got-$x"}); !result.AwaitingInput {
+		t.Skipf("no interactive session: %+v", result)
+	}
+	var sess *interactiveSession
+	for _, s := range tool.sessions.sessions {
+		sess = s
+	}
+	sess.setDeadline(time.Now().Add(-time.Minute))
+	args := map[string]any{"session_id": sess.id, "signal": "EOF", "timeout_seconds": 60.0}
+	async, failure := toolkit.PrepareAsync(ctx, tool, args)
+	if failure != nil {
+		t.Fatalf("prepare async: %+v", failure)
+	}
+	result := tool.Execute(async, args)
+	if strings.Contains(result.ForLLM, "timed out") || !strings.Contains(result.ForLLM, "got-") {
+		t.Fatalf("async signal = %+v, want the command to finish", result)
+	}
+}
+
 func propertyNames(properties map[string]any) map[string]bool {
 	names := make(map[string]bool, len(properties))
 	for name := range properties {
