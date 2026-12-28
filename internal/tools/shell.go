@@ -18,12 +18,15 @@ import (
 const (
 	// defaultCommandTimeout is used when NewShellTool receives a zero timeout.
 	defaultCommandTimeout = 30 * time.Second
-	// maxCommandTimeout caps timeout_seconds and is the default for
-	// background commands, which hold up no one.
-	maxCommandTimeout    = 900 * time.Second
-	interruptGracePeriod = 5 * time.Second
-	defaultWaitDelay     = interruptGracePeriod + 100*time.Millisecond
-	maxRetainedOutput    = 1024 * 1024
+	// maxSyncCommandTimeout caps timeout_seconds for a call that waits for
+	// its result. defaultAsyncCommandTimeout is the default for background
+	// commands, which hold up no one; maxAsyncCommandTimeout caps them.
+	maxSyncCommandTimeout      = 900 * time.Second
+	defaultAsyncCommandTimeout = 900 * time.Second
+	maxAsyncCommandTimeout     = 12 * time.Hour
+	interruptGracePeriod       = 5 * time.Second
+	defaultWaitDelay           = interruptGracePeriod + 100*time.Millisecond
+	maxRetainedOutput          = 1024 * 1024
 )
 
 type streamingOutputWriter struct {
@@ -290,8 +293,7 @@ func (ShellTool) Parameters() map[string]any {
 		"timeout_seconds": map[string]any{
 			"type":        "integer",
 			"minimum":     1,
-			"maximum":     900,
-			"description": "Maximum seconds to run the command (default 30, or 900 with async). With session_id it applies only to async calls, which end the process when it passes. If the work needs more than 900 seconds, run it in a spawn or fork subagent instead when one is available.",
+			"description": "Maximum seconds to run the command; omit for the default. With session_id it applies only to async calls, which end the process when it passes. Longer work belongs in async=true.",
 		},
 	}}
 }
@@ -381,7 +383,10 @@ func (t *ShellTool) run(ctx context.Context, args map[string]any) *toolkit.ToolR
 	if err != nil {
 		return toolkit.ErrorResult("shell: working_directory: " + err.Error())
 	}
-	timeout := t.commandTimeout(ctx, args)
+	timeout, err := t.commandTimeout(ctx, args)
+	if err != nil {
+		return toolkit.ErrorResult("shell: " + err.Error())
+	}
 
 	cmd, err := t.backend.interactiveCommand(ctx, command, resolvedWorkingDir)
 	if err != nil {
@@ -403,19 +408,23 @@ func (t *ShellTool) run(ctx context.Context, args map[string]any) *toolkit.ToolR
 	return t.waitForInitialTurn(ctx, sess, timeout)
 }
 
-// commandTimeout returns the call's timeout_seconds or its default.
-func (t *ShellTool) commandTimeout(ctx context.Context, args map[string]any) time.Duration {
-	timeout := t.timeout
+// commandTimeout returns the call's timeout_seconds or its default. A value
+// above the limit for the call's mode is an error, not a clamp, so the caller
+// learns its request was not honoured.
+func (t *ShellTool) commandTimeout(ctx context.Context, args map[string]any) (time.Duration, error) {
+	timeout, limit := t.timeout, maxSyncCommandTimeout
 	if toolkit.IsAsync(ctx) {
-		timeout = maxCommandTimeout
+		timeout, limit = defaultAsyncCommandTimeout, maxAsyncCommandTimeout
 	}
 	// A sub-1s value falls back to the default rather than becoming a
-	// near-instant timeout; values above the maximum are clamped so a request
-	// for a long wait never gets a shorter one.
+	// near-instant timeout.
 	if value, ok := args["timeout_seconds"].(float64); ok && value >= 1 {
-		timeout = min(time.Duration(value)*time.Second, maxCommandTimeout)
+		if value > limit.Seconds() {
+			return 0, fmt.Errorf("timeout_seconds exceeds the limit for this call; use async=true for longer runs")
+		}
+		timeout = time.Duration(value) * time.Second
 	}
-	return timeout
+	return timeout, nil
 }
 
 // pauseResult hands a session waiting for input back to the model.
@@ -492,6 +501,10 @@ func (t *ShellTool) waitForInitialTurn(ctx context.Context, sess *interactiveSes
 }
 
 func (t *ShellTool) continueSession(ctx context.Context, sessionID string, args map[string]any) *toolkit.ToolResult {
+	// Reject an out-of-range timeout before anything is written to the session.
+	if _, err := t.commandTimeout(ctx, args); err != nil {
+		return toolkit.ErrorResult("shell: " + err.Error())
+	}
 	if t.sessions == nil {
 		return toolkit.ErrorResult(fmt.Sprintf("shell: interactive session %q not found or already closed", sessionID))
 	}
@@ -571,7 +584,8 @@ func (t *ShellTool) continueSession(ctx context.Context, sessionID string, args 
 	waitDuration := defaultContinueWait
 	waitingForInput := sess.shouldPauseForInput
 	if async {
-		waitDuration = t.commandTimeout(ctx, args)
+		// Validated above, so the error cannot occur here.
+		waitDuration, _ = t.commandTimeout(ctx, args)
 		waitingForInput = sess.needsInput
 		sess.setDeadline(time.Now().Add(waitDuration))
 	} else if value, ok := args["wait_seconds"].(float64); ok && value >= 1 && value <= maxContinueWait.Seconds() {

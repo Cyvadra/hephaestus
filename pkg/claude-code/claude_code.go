@@ -94,6 +94,9 @@ type Request struct {
 	// in acceptEdits. It is decided per call and never remembered, and it
 	// never applies in plan mode.
 	SkipPermissions bool
+	// MaxTurnTime bounds this turn instead of Config.MaxTurnTime when
+	// positive.
+	MaxTurnTime time.Duration
 	// OnProgress receives streamed assistant text.
 	OnProgress func(string)
 	// OnSession receives the id of a new session as soon as the CLI reports
@@ -658,7 +661,11 @@ func (m *Manager) turn(ctx context.Context, s *session, req Request) (*TurnResul
 		s.mu.Unlock()
 	}()
 
-	turnCtx, cancel := context.WithTimeout(ctx, m.cfg.MaxTurnTime)
+	limit := m.cfg.MaxTurnTime
+	if req.MaxTurnTime > 0 {
+		limit = req.MaxTurnTime
+	}
+	turnCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
 	if err := s.client.Query(turnCtx, req.Prompt); err != nil {

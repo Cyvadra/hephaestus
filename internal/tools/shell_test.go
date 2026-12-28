@@ -139,7 +139,7 @@ func TestStreamingOutputWriterDropsCarriageReturnProgressFromFinalOutput(t *test
 func TestShellToolTimeoutOutOfRangeFallsBackToDefault(t *testing.T) {
 	ctx, _ := projectTestContext(t)
 	tool := NewShellTool(true, 0)
-	// A sub-1s timeout_seconds is outside the schema's 1..900 range; it must
+	// A sub-1s timeout_seconds is below the schema's minimum; it must
 	// fall back to the tool default rather than clamping to the maximum, so
 	// the quick command still succeeds.
 	result := tool.Execute(ctx, map[string]any{"command": "printf hello", "timeout_seconds": 0.5})
@@ -405,7 +405,7 @@ func TestShellToolSchemaExposesOptionalConfirmation(t *testing.T) {
 	}
 }
 
-func TestShellToolTimeoutSchemaAllowsFifteenMinutes(t *testing.T) {
+func TestShellToolTimeoutSchemaHasNoStaticLimit(t *testing.T) {
 	properties, ok := NewShellTool(true, 0).Parameters()["properties"].(map[string]any)
 	if !ok {
 		t.Fatal("expected schema properties")
@@ -414,11 +414,35 @@ func TestShellToolTimeoutSchemaAllowsFifteenMinutes(t *testing.T) {
 	if !ok {
 		t.Fatal("expected timeout_seconds schema")
 	}
-	if got := timeout["maximum"]; got != 900 {
-		t.Fatalf("timeout_seconds maximum = %v, want 900", got)
+	// Limits are enforced per call mode at runtime, not advertised in the schema.
+	if got, present := timeout["maximum"]; present {
+		t.Fatalf("timeout_seconds should not advertise a maximum, got %v", got)
 	}
-	if description, _ := timeout["description"].(string); !strings.Contains(description, "subagent") {
-		t.Fatalf("timeout_seconds description should point at subagents above the limit, got %q", description)
+}
+
+func TestShellToolTimeoutLimitsDependOnMode(t *testing.T) {
+	tool := NewShellTool(true, 0)
+	defer tool.Close()
+	sync := context.Background()
+	async, failure := toolkit.PrepareAsync(context.Background(), tool, map[string]any{"command": "true"})
+	if failure != nil {
+		t.Fatalf("prepare async: %+v", failure)
+	}
+
+	if _, err := tool.commandTimeout(sync, map[string]any{"timeout_seconds": 900.0}); err != nil {
+		t.Fatalf("sync 900s should be allowed: %v", err)
+	}
+	if _, err := tool.commandTimeout(sync, map[string]any{"timeout_seconds": 901.0}); err == nil {
+		t.Fatal("sync 901s should be rejected, not clamped")
+	}
+	if got, err := tool.commandTimeout(async, map[string]any{"timeout_seconds": 12 * 3600.0}); err != nil || got != 12*time.Hour {
+		t.Fatalf("async 12h should be allowed, got %v, %v", got, err)
+	}
+	if _, err := tool.commandTimeout(async, map[string]any{"timeout_seconds": 12*3600 + 1.0}); err == nil {
+		t.Fatal("async beyond 12h should be rejected")
+	}
+	if _, err := tool.commandTimeout(async, map[string]any{"timeout_seconds": 1e18}); err == nil {
+		t.Fatal("huge value should be rejected, not overflow")
 	}
 }
 

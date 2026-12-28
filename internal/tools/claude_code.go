@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Cyvadra/hephaestus/internal/toolkit"
@@ -94,6 +95,9 @@ func (t *claudeCodeTool) Parameters() map[string]any {
 		"additionalProperties": false,
 	}
 }
+
+// asyncTurnTime bounds a turn started with async=true.
+const asyncTurnTime = 12 * time.Hour
 
 func (t *claudeCodeTool) Execute(ctx context.Context, args map[string]any) *toolkit.ToolResult {
 	if t.service == nil {
@@ -283,6 +287,14 @@ type claudeCodeTurnJSON struct {
 	Next               string   `json:"next,omitempty"`
 }
 
+// applyAsyncLimit lifts the per-turn limit for background turns, which hold
+// up no one and may take hours.
+func (t *claudeCodeTool) applyAsyncLimit(ctx context.Context, req *claudecode.Request) {
+	if toolkit.IsAsync(ctx) {
+		req.MaxTurnTime = asyncTurnTime
+	}
+}
+
 func (t *claudeCodeTool) turnResult(res *claudecode.TurnResult, err error) *toolkit.ToolResult {
 	if err != nil {
 		return toolkit.ErrorResult(t.name + ": " + err.Error())
@@ -362,6 +374,7 @@ func NewClaudeCodeTools(service ClaudeCodeService, config ClaudeCodeConfig) []to
 				if err != nil {
 					return toolkit.ErrorResult(t.name + ": " + err.Error())
 				}
+				t.applyAsyncLimit(ctx, &req)
 				return t.turnResult(t.service.Run(ctx, req))
 			}),
 		mk("claude_code_continue",
@@ -381,6 +394,7 @@ func NewClaudeCodeTools(service ClaudeCodeService, config ClaudeCodeConfig) []to
 				if req.SessionID == "" {
 					return toolkit.ErrorResult(t.name + ": session_id is required")
 				}
+				t.applyAsyncLimit(ctx, &req)
 				return t.turnResult(t.service.Continue(ctx, req))
 			}),
 		mk("claude_code_sessions",

@@ -14,7 +14,9 @@ import (
 )
 
 const (
-	defaultToolTaskWait    = 300 * time.Second
+	defaultToolTaskWait = 300 * time.Second
+	// maxToolTaskWait caps a wait call's timeout_seconds.
+	maxToolTaskWait        = 3 * time.Hour
 	maxToolTaskResultBytes = 64 << 10
 	// toolTaskStopWait covers a tool's own grace period for ending a process.
 	toolTaskStopWait = 15 * time.Second
@@ -44,7 +46,7 @@ func (ToolTaskTool) Parameters() map[string]any {
 	return map[string]any{"type": "object", "properties": map[string]any{
 		"action":          map[string]any{"type": "string", "enum": []string{"list", "status", "wait", "stop"}, "description": "list: this session's tasks. status: one task's progress or result. wait: block until the task ends or timeout_seconds passes. stop: end a running task."},
 		"task_id":         map[string]any{"type": "integer", "minimum": 1, "description": "The task. Required except for list."},
-		"timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 900, "description": "Maximum seconds to wait (default 300). The task keeps running afterwards."},
+		"timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Maximum seconds to wait; omit for the default. The task keeps running afterwards."},
 	}, "required": []string{"action"}}
 }
 
@@ -100,6 +102,9 @@ func (t ToolTaskTool) Execute(ctx context.Context, args map[string]any) *toolkit
 	case "wait":
 		timeout := defaultToolTaskWait
 		if seconds, ok := args["timeout_seconds"].(float64); ok {
+			if seconds > maxToolTaskWait.Seconds() {
+				return toolkit.ErrorResult("tool_task: timeout_seconds exceeds the limit for wait")
+			}
 			timeout = time.Duration(seconds) * time.Second
 		}
 		task, err = t.service.Wait(ctx, sessionID, taskID, timeout)
