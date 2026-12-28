@@ -24,6 +24,7 @@ const (
 	interactiveSessionMaxLifetime = 30 * time.Minute
 	interactiveReaperInterval     = 30 * time.Second
 	defaultContinueWait           = 10 * time.Second
+	maxContinueWait               = 300 * time.Second
 
 	ptyEchoOffSettle      = 300 * time.Millisecond
 	ptyNonCanonicalSettle = 500 * time.Millisecond

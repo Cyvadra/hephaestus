@@ -18,9 +18,12 @@ import (
 const (
 	// defaultCommandTimeout is used when NewShellTool receives a zero timeout.
 	defaultCommandTimeout = 30 * time.Second
-	interruptGracePeriod  = 5 * time.Second
-	defaultWaitDelay      = interruptGracePeriod + 100*time.Millisecond
-	maxRetainedOutput     = 1024 * 1024
+	// maxCommandTimeout caps timeout_seconds and is the default for
+	// background commands, which hold up no one.
+	maxCommandTimeout    = 900 * time.Second
+	interruptGracePeriod = 5 * time.Second
+	defaultWaitDelay     = interruptGracePeriod + 100*time.Millisecond
+	maxRetainedOutput    = 1024 * 1024
 )
 
 type streamingOutputWriter struct {
@@ -243,6 +246,7 @@ func (t *ShellTool) Example() string {
 func (ShellTool) Name() string       { return "shell" }
 func (t *ShellTool) Available() bool { return t.enabled }
 func (ShellTool) Audited() bool      { return true }
+func (ShellTool) AsyncCapable() bool { return true }
 func (ShellTool) Description() string {
 	return "Runs one shell command on the configured execution host in the current Project and returns stdout and stderr. If a command waits for interactive CLI input (such as a prompt, confirmation, password, or REPL), the tool pauses and returns a session_id so you can send input, control signals, or close the session on subsequent calls. For coding tasks, prefer Claude Code (claude_code_run) when it is available; for multi-step operational work, prefer a spawn or fork subagent when available, so the main conversation remains focused. Use shell directly only for simple inspection, when neither is available, or when direct main-context action is explicitly necessary. Never run low-value expansive filesystem scans such as `find /`; limit searches to relevant directories and use targeted commands. When essential data, scope, requirements, or access details are missing, ask the user for clarification rather than guessing or scanning broadly. Request user confirmation for commands that may be destructive, elevate privileges, change system state, or execute untrusted external code."
 }
@@ -273,7 +277,7 @@ func (ShellTool) Parameters() map[string]any {
 			"type":        "integer",
 			"minimum":     1,
 			"maximum":     300,
-			"description": "Maximum seconds to wait for output or exit when continuing an interactive session (default 10).",
+			"description": "Maximum seconds to wait for output or exit when continuing an interactive session (default 10, or 300 with async).",
 		},
 		"requires_confirmation": map[string]any{
 			"type":        "boolean",
@@ -287,7 +291,7 @@ func (ShellTool) Parameters() map[string]any {
 			"type":        "integer",
 			"minimum":     1,
 			"maximum":     900,
-			"description": "Maximum seconds to run the command (default 30). If the work needs more than 900 seconds, run it in a spawn or fork subagent instead when one is available.",
+			"description": "Maximum seconds to run the command (default 30, or 900 with async). If the work needs more than 900 seconds, run it in a spawn or fork subagent instead when one is available.",
 		},
 	}}
 }
@@ -296,6 +300,52 @@ func (t *ShellTool) Execute(ctx context.Context, args map[string]any) *toolkit.T
 		return toolkit.ErrorResult("shell: disabled by server configuration")
 	}
 	return t.run(ctx, args)
+}
+
+type shellApprovedKey struct{}
+
+// Prepare applies the safety rules and asks for any needed approval before a
+// background call detaches from the turn whose user can answer.
+func (t *ShellTool) Prepare(ctx context.Context, args map[string]any) (context.Context, *toolkit.ToolResult) {
+	if !t.enabled {
+		return ctx, toolkit.ErrorResult("shell: disabled by server configuration")
+	}
+	what := "command"
+	text, _ := args["command"].(string)
+	if sessionID, _ := args["session_id"].(string); strings.TrimSpace(sessionID) != "" {
+		what = "input"
+		text, _ = args["input"].(string)
+	}
+	if text != "" {
+		if failure := t.approve(ctx, args, what, text); failure != nil {
+			return ctx, failure
+		}
+	}
+	return context.WithValue(ctx, shellApprovedKey{}, text), nil
+}
+
+// approve applies the forbidden-command and deny lists to text, the call's
+// command or input, and asks the user when needed. It returns nil when text
+// may run.
+func (t *ShellTool) approve(ctx context.Context, args map[string]any, what, text string) *toolkit.ToolResult {
+	if approved, ok := ctx.Value(shellApprovedKey{}).(string); ok && approved == text {
+		return nil
+	}
+	if forbidden, reason := forbiddenCommand(text); forbidden {
+		return toolkit.ErrorResult("shell: forbidden command: " + reason)
+	}
+	requiresConfirmation, _ := args["requires_confirmation"].(bool)
+	denied, _ := deniedCommand(text)
+	if (!requiresConfirmation && !denied) || toolkit.AutoApproveFromContext(ctx) {
+		return nil
+	}
+	if t.interactions == nil {
+		return toolkit.ErrorResult("shell: " + what + " requires interactive approval, but interactions are not configured")
+	}
+	if err := t.requestPermission(ctx, text); err != nil {
+		return toolkit.ErrorResult("shell: " + err.Error())
+	}
+	return nil
 }
 
 func (t *ShellTool) run(ctx context.Context, args map[string]any) *toolkit.ToolResult {
@@ -323,19 +373,8 @@ func (t *ShellTool) run(ctx context.Context, args map[string]any) *toolkit.ToolR
 		return toolkit.ErrorResult("shell: close requires session_id")
 	}
 
-	if forbidden, reason := forbiddenCommand(command); forbidden {
-		return toolkit.ErrorResult("shell: forbidden command: " + reason)
-	}
-
-	requiresConfirmation, _ := args["requires_confirmation"].(bool)
-	denied, _ := deniedCommand(command)
-	if (requiresConfirmation || denied) && !toolkit.AutoApproveFromContext(ctx) {
-		if t.interactions == nil {
-			return toolkit.ErrorResult("shell: command requires interactive approval, but interactions are not configured")
-		}
-		if err := t.requestPermission(ctx, command); err != nil {
-			return toolkit.ErrorResult("shell: " + err.Error())
-		}
+	if failure := t.approve(ctx, args, "command", command); failure != nil {
+		return failure
 	}
 	workingDir, _ := args["working_directory"].(string)
 	resolvedWorkingDir, err := t.backend.workingDirectory(ctx, workingDir)
@@ -343,14 +382,18 @@ func (t *ShellTool) run(ctx context.Context, args map[string]any) *toolkit.ToolR
 		return toolkit.ErrorResult("shell: working_directory: " + err.Error())
 	}
 	timeout := t.timeout
+	if toolkit.IsAsync(ctx) {
+		timeout = maxCommandTimeout
+	}
+	defaultTimeout := timeout
 	if value, ok := args["timeout_seconds"].(float64); ok {
 		// A sub-1s value falls back to the tool default rather than becoming
 		// a near-instant timeout; values above the maximum are clamped so a
 		// request for a long wait never gets a shorter one.
 		if value < 1 {
-			timeout = t.timeout
-		} else if value > 900 {
-			timeout = 900 * time.Second
+			timeout = defaultTimeout
+		} else if value > maxCommandTimeout.Seconds() {
+			timeout = maxCommandTimeout
 		} else {
 			timeout = time.Duration(value) * time.Second
 		}
@@ -472,18 +515,8 @@ func (t *ShellTool) continueSession(ctx context.Context, sessionID string, args 
 	// Input to a paused shell or REPL is effectively a new command, so it
 	// gets the same forbidden-command, deny-list, and confirmation gate as `command`.
 	if input != "" {
-		if forbidden, reason := forbiddenCommand(input); forbidden {
-			return toolkit.ErrorResult("shell: forbidden command: " + reason)
-		}
-		requiresConfirmation, _ := args["requires_confirmation"].(bool)
-		denied, _ := deniedCommand(input)
-		if (requiresConfirmation || denied) && !toolkit.AutoApproveFromContext(ctx) {
-			if t.interactions == nil {
-				return toolkit.ErrorResult("shell: input requires interactive approval, but interactions are not configured")
-			}
-			if err := t.requestPermission(ctx, input); err != nil {
-				return toolkit.ErrorResult("shell: " + err.Error())
-			}
+		if failure := t.approve(ctx, args, "input", input); failure != nil {
+			return failure
 		}
 	}
 
@@ -523,7 +556,10 @@ func (t *ShellTool) continueSession(ctx context.Context, sessionID string, args 
 	}
 
 	waitDuration := defaultContinueWait
-	if value, ok := args["wait_seconds"].(float64); ok && value >= 1 && value <= 300 {
+	if toolkit.IsAsync(ctx) {
+		waitDuration = maxContinueWait
+	}
+	if value, ok := args["wait_seconds"].(float64); ok && value >= 1 && value <= maxContinueWait.Seconds() {
 		waitDuration = time.Duration(value) * time.Second
 	}
 	if deadline, ok := sess.getDeadline(); ok {
