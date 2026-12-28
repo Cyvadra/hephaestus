@@ -8,6 +8,7 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 
 ### Added
 
+- 后台工具调用：`shell`、`claude_code_run` 与 `claude_code_continue` 支持 `async: true`，立即返回任务 ID，完成后自动把结果送回会话并唤醒空闲会话；新增 `tool_task` 工具用于查看、等待与停止任务。其他工具实现 `AsyncCapable` 即可接入。
 - `/goal <条件>`：持续工作直到条件满足。每轮结束后由评估器依据对话判断，未达成则自动继续，最多 5 轮后暂停等待用户消息；输入框上方显示目标状态。
 - 由外部 Channel 消息引发的自动轮次（目标续跑、后台完成通知、未送达的转向指令）现会将回复、文件、提问与权限请求发回原会话；其权限请求与普通轮次一样，30 秒未答复即自动批准。
 - 同步接口 `POST /sessions/{id}/messages` 与 `/regenerate` 现以 chat run 执行：会话已有运行中的轮次时返回 409，客户端断开时仍会取消该轮。
@@ -47,6 +48,7 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 
 ### Changed
 
+- 后台完成通知自动开启的轮次不再限制为连续 3 次，可用 `HEPHAESTUS_MAX_AUTO_RESUMES` 设置上限；连续 3 次失败或被取消时仍会暂停。
 - **自动授权改为持久化**：`/interact auto-approve`、界面中的「全部允许」与 `POST /sessions` 的 `auto_approve` 现保存在 `sessions.auto_approve` 列中，对所有进程生效且重启后仍然有效（此前仅存在于当前进程）。
 
 - API 默认以 Gin release 模式运行；`GIN_MODE` 仍可覆盖。

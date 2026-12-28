@@ -254,6 +254,15 @@ A user message can carry up to five attachments. Allowed small text files go str
 
 Shell is off by default. When enabled, high-risk operations require confirmation. `/interact auto-approve` is stored on the Session in the database: it applies to every API process and stays on across restarts until `/interact cancel-auto-approve`.
 
+#### Background tool calls
+
+Tools that may run for minutes (`shell`, `claude_code_run`, `claude_code_continue`) accept `async: true`. The call returns a `task_id` at once and keeps running after the turn ends. Its result is persisted and delivered like a subagent's: a running turn receives it before its next model call, and an idle session starts a new turn to process it. The `tool_task` tool, present whenever such a tool is, lists tasks, reads progress and full results, waits, and stops them.
+
+- Permission is requested before the call moves to the background, while the turn can still show the prompt.
+- A session runs at most 8 background calls. Cancelling a turn stops the calls it started. Calls cut off by a restart are reported as `interrupted`.
+- `async` is not offered in workflow steps or subagent sessions, which have no later turn to wake.
+- To support it in a new tool, implement `AsyncCapable() bool` and honour context cancellation; the runtime does the rest. Add a `Prepare` method if the tool asks for permission, and call `toolkit.ReportDetail` to keep an id needed to resume stopped work.
+
 ## Built-in plugins
 
 Plugins run during the lifecycle of model calls and the tool loop. Plugins listed in `HEPHAESTUS_FIXED_PLUGINS` are always on for every Session and cannot be disabled; the rest can be toggled per Concierge or Session.
@@ -347,6 +356,7 @@ Three checks run in increasing order of cost on the content, the reasoning, and 
 | `HEPHAESTUS_LLM_MAX_CHANNEL_BYTES` | `8388608` | Absolute cap per channel, for non-repetitive runaway output. |
 | `HEPHAESTUS_LLM_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | Abort a model stream that sends nothing for this long; `0` disables. |
 | `HEPHAESTUS_CHATRUN_MAX_EVENT_BYTES` | `16777216` | Cap on persisted streaming payload per run; exceeding it cancels the run. |
+| `HEPHAESTUS_MAX_AUTO_RESUMES` | `0` | How many turns finished background work (subagents and async tool calls) may start in a row without another turn, such as one from you; `0` means no limit. Three failed or cancelled ones in a row always pause until the next other turn. |
 
 The last one is a backstop: every streaming delta writes a `chat_run_events` row, so even an output source that bypasses the guards above cannot grow without bound. Normally the LLM guard fires first.
 
