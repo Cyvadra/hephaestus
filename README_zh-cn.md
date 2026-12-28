@@ -248,7 +248,8 @@ Shell 默认关闭。启用后，高风险操作会要求确认。`/interact aut
 
 - 需要授权的调用会在转入后台之前请求授权，此时当前轮次仍能显示提示。
 - 每个会话最多同时运行 8 个后台调用。取消某一轮会停止该轮启动的调用，也可用 `/tasks stop <id>` 停止单个调用；被停止的调用会在会话的下一轮中告知，但不会为此开启新一轮。因重启而中断的调用会以 `interrupted` 状态通知会话。
-- 后台 shell 命令会一直运行到退出、超时或被停止；若需要输入，则以 `awaiting_input` 状态结束，并附带用于应答的 `session_id`。
+- 部署时，超过 `HEPHAESTUS_DRAIN_TIMEOUT_SECONDS`（默认 30 分钟）仍在运行的后台调用会被中断。若需让更长的任务不受部署影响，请调大该值；被替换的进程会保留到任务结束或达到上限。
+- 后台 shell 命令会一直运行到退出、超时（未设置 `timeout_seconds` 时为 15 分钟，最长 12 小时）或被停止；若需要输入，则以 `awaiting_input` 状态结束，并附带用于应答的 `session_id`。
 - 工作流步骤与子 Agent 会话没有可供唤醒的后续轮次，因此不提供 `async`。
 - 新工具接入时，实现 `AsyncCapable() bool` 并响应 context 取消即可，其余由运行时处理。需要请求授权的工具再实现 `Prepare`；如需保留恢复工作所用的 ID，可调用 `toolkit.ReportDetail`。
 
@@ -299,7 +300,7 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 | `HEPHAESTUS_FIXED_PLUGINS` | `environment,session_summary` | 每个 Session 固定启用、不可停用的 Plugin。 |
 | `HEPHAESTUS_PROXY_URL` | 无 | 仅供 `make deploy`：为 PM2 进程注入出站代理；留空则不注入。除 DeepSeek 官方 API（`api.deepseek.com`）与 Channel（QQ 机器人 API 及网关、通知 webhook）始终直连外，所有出站请求都走该代理。本地浏览器抓取对每个页面（包括 `http://`）都以 `CONNECT` 连接解析出的 IP，因此 HTTP 代理须允许 `CONNECT` 到 80 端口（Squid 默认的 `deny CONNECT !SSL_ports` 会拒绝），且按域名的代理规则对其不生效；SOCKS5 代理没有端口限制。 |
 | `HEPHAESTUS_NO_PROXY` | `127.0.0.1,localhost` | 仅供 `make deploy`：代理排除列表。 |
-| `HEPHAESTUS_DRAIN_TIMEOUT_SECONDS` | `1800` | 部署后被替换的 API 进程继续完成运行中会话的最长时间，超时后中断剩余任务。 |
+| `HEPHAESTUS_DRAIN_TIMEOUT_SECONDS` | `1800` | 部署后被替换的 API 进程继续完成运行中会话的最长时间，超时后中断剩余任务（包括后台工具调用）。 |
 | `HEPHAESTUS_INSTANCE_SLOT` | 无 | 进程管理器槽位的固定名称（由 `ecosystem.config.cjs` 设置）。在同一槽位重启的进程会替换崩溃前任的注册，使前任的运行立即被标记为已中断。 |
 | `HEPHAESTUS_HANDOFF_SOCKET` | `run/api-handoff.sock` | 运行中的 API 进程通过该 Unix 套接字把监听套接字移交给接替它的进程，使部署不丢弃任何排队中的连接。留空则禁用移交。 |
 | `HEPHAESTUS_WECOM_WEBHOOK_URL` | 无 | 接收警告和错误通知的企业微信 Webhook。 |
@@ -372,7 +373,7 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 | `HEPHAESTUS_CLAUDE_CODE_SETTINGS` | 无 | 以 `--settings` 传给 CLI 的配置 JSON，支持 `~/`。 |
 | `HEPHAESTUS_CLAUDE_CODE_IDLE_TIMEOUT_SECONDS` | `900` | 空闲 Claude Code 会话的回收时间。 |
 | `HEPHAESTUS_CLAUDE_CODE_MAX_SESSIONS` | `8` | 同时存活的 Claude Code 会话上限。 |
-| `HEPHAESTUS_CLAUDE_CODE_MAX_TURN_TIMEOUT_SECONDS` | `1800` | 单回合超时。 |
+| `HEPHAESTUS_CLAUDE_CODE_MAX_TURN_TIMEOUT_SECONDS` | `1800` | 前台单回合超时。后台（`async`）回合最长可运行 12 小时；若此值更大，则以此值为准。 |
 
 ### 已废弃变量
 

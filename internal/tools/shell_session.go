@@ -19,8 +19,9 @@ import (
 const (
 	maxInteractiveSessionsPerChat = 4
 	interactiveSessionIdleTimeout = 5 * time.Minute
-	// interactiveSessionMaxLifetime caps a paused session regardless of
-	// activity, so a mis-detected long-running job cannot run forever.
+	// interactiveSessionMaxLifetime caps a session regardless of activity,
+	// counted from when it first paused or a background call last returned it,
+	// so a mis-detected long-running job cannot run forever.
 	interactiveSessionMaxLifetime = 30 * time.Minute
 	interactiveReaperInterval     = 30 * time.Second
 	defaultContinueWait           = 10 * time.Second
@@ -67,10 +68,12 @@ type interactiveSession struct {
 	ptmx   *os.File
 	output *streamingOutputWriter
 
-	mu           sync.Mutex
-	startedAt    time.Time
-	lastOutputAt time.Time
-	lastActivity time.Time
+	mu        sync.Mutex
+	startedAt time.Time
+	// lifetimeStart is when interactiveSessionMaxLifetime began to count.
+	lifetimeStart time.Time
+	lastOutputAt  time.Time
+	lastActivity  time.Time
 	// deadline, when set, is the original command timeout carried over
 	// from a paused run; cleared once the model sends input.
 	deadline  time.Time
@@ -199,6 +202,14 @@ func (s *interactiveSession) isDone() bool {
 func (s *interactiveSession) touch() {
 	s.mu.Lock()
 	s.lastActivity = time.Now()
+	s.mu.Unlock()
+}
+
+// restartLifetime begins a new maximum lifetime. Time a call spent running the
+// process is bounded by that call's timeout instead.
+func (s *interactiveSession) restartLifetime() {
+	s.mu.Lock()
+	s.lifetimeStart = time.Now()
 	s.mu.Unlock()
 }
 
@@ -477,6 +488,7 @@ func (m *shellSessionManager) Add(sess *interactiveSession) error {
 	if count >= maxInteractiveSessionsPerChat {
 		return fmt.Errorf("too many active interactive shell sessions (max %d); close an existing session first", maxInteractiveSessionsPerChat)
 	}
+	sess.restartLifetime()
 	m.sessions[sess.id] = sess
 	if !m.reaperStarted {
 		m.reaperStarted = true
@@ -546,7 +558,7 @@ func (m *shellSessionManager) reapExpired(now time.Time) {
 	for id, sess := range m.sessions {
 		sess.mu.Lock()
 		idle := now.Sub(sess.lastActivity)
-		age := now.Sub(sess.startedAt)
+		age := now.Sub(sess.lifetimeStart)
 		inUse := sess.turns > 0
 		sess.mu.Unlock()
 		if inUse {

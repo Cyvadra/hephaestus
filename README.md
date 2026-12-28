@@ -261,7 +261,8 @@ Tools that may run for minutes (`shell`, `claude_code_run`, `claude_code_continu
 
 - Permission is requested before the call moves to the background, while the turn can still show the prompt.
 - A session runs at most 8 background calls. Cancelling a turn stops the calls it started; you can also stop one with `/tasks stop <id>`. A stopped call is reported in the Session's next turn without starting one. Calls cut off by a restart are reported as `interrupted`.
-- A background shell command runs until it exits, times out, or is stopped. If it needs input, the call ends as `awaiting_input` with a `session_id` to answer it.
+- A deploy interrupts background calls still running after `HEPHAESTUS_DRAIN_TIMEOUT_SECONDS` (30 minutes by default). Raise it if longer work must survive deploys; the replaced process then stays up until that work ends or the limit passes.
+- A background shell command runs until it exits, times out (15 minutes unless `timeout_seconds` is set, at most 12 hours), or is stopped. If it needs input, the call ends as `awaiting_input` with a `session_id` to answer it.
 - `async` is not offered in workflow steps or subagent sessions, which have no later turn to wake.
 - To support it in a new tool, implement `AsyncCapable() bool` and honour context cancellation; the runtime does the rest. Add a `Prepare` method if the tool asks for permission, and call `toolkit.ReportDetail` to keep an id needed to resume stopped work.
 
@@ -312,7 +313,7 @@ The backend reads its configuration from the environment. When a `.env` file exi
 | `HEPHAESTUS_FIXED_PLUGINS` | `environment,session_summary` | Plugins always enabled on every Session. |
 | `HEPHAESTUS_PROXY_URL` | none | Used only by `make deploy`: outbound proxy injected into the PM2 processes; nothing is injected when empty. Every outbound request uses it except DeepSeek's official API (`api.deepseek.com`) and the channels (QQ bot API and gateway, the notification webhook), which always connect directly. The local browser fetch tunnels every page, `http://` included, with `CONNECT` to the resolved IP, so an HTTP proxy must allow `CONNECT` to port 80 (Squid's default `deny CONNECT !SSL_ports` refuses it) and domain-based proxy rules do not apply to it; a SOCKS5 proxy has no such port limit. |
 | `HEPHAESTUS_NO_PROXY` | `127.0.0.1,localhost` | Used only by `make deploy`: proxy exclusion list. |
-| `HEPHAESTUS_DRAIN_TIMEOUT_SECONDS` | `1800` | How long a replaced API process keeps finishing its running sessions after a deploy before interrupting the rest. |
+| `HEPHAESTUS_DRAIN_TIMEOUT_SECONDS` | `1800` | How long a replaced API process keeps finishing its running sessions after a deploy before interrupting the rest, including background tool calls. |
 | `HEPHAESTUS_INSTANCE_SLOT` | none | Fixed name for the process supervisor slot (set by `ecosystem.config.cjs`). A process restarted in the same slot replaces its crashed predecessor's registration, so that predecessor's runs are marked interrupted at once. |
 | `HEPHAESTUS_HANDOFF_SOCKET` | `run/api-handoff.sock` | Unix socket through which the running API process hands its listening socket to the process replacing it, so a deploy drops no queued connection. Empty disables the handoff. |
 | `HEPHAESTUS_WECOM_WEBHOOK_URL` | none | WeCom webhook that receives warning and error notifications. |
@@ -377,7 +378,7 @@ The `claude_code` Tool Group (`claude_code_run`, `claude_code_continue`, `claude
 | `HEPHAESTUS_CLAUDE_CODE_SETTINGS` | none | Settings JSON passed to the CLI as `--settings`; supports `~/`. |
 | `HEPHAESTUS_CLAUDE_CODE_IDLE_TIMEOUT_SECONDS` | `900` | Idle Claude Code sessions are evicted after this long. |
 | `HEPHAESTUS_CLAUDE_CODE_MAX_SESSIONS` | `8` | Maximum live Claude Code sessions. |
-| `HEPHAESTUS_CLAUDE_CODE_MAX_TURN_TIMEOUT_SECONDS` | `1800` | Per-turn timeout. |
+| `HEPHAESTUS_CLAUDE_CODE_MAX_TURN_TIMEOUT_SECONDS` | `1800` | Timeout for a foreground turn. Background (`async`) turns may run for 12 hours, or for this long if it is higher. |
 
 ### Deprecated variables
 

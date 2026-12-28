@@ -238,6 +238,7 @@ func main() {
 		AllowSkipPermissions: cfg.ClaudeCodeAllowSkipPermissions,
 		Models:               cfg.ClaudeCodeModels,
 		DefaultModel:         cfg.ClaudeCodeModel,
+		MaxTurnTime:          time.Duration(cfg.ClaudeCodeMaxTurnTimeoutSeconds) * time.Second,
 	}) {
 		toolReg.Register(tool)
 	}

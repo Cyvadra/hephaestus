@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Cyvadra/hephaestus/internal/toolkit"
 	claudecode "github.com/Cyvadra/hephaestus/pkg/claude-code"
@@ -368,6 +369,25 @@ func TestClaudeCodeToolsUnavailableUntilEnabled(t *testing.T) {
 	for _, tool := range NewClaudeCodeTools(&fakeClaudeCode{}, ClaudeCodeConfig{Enabled: true}) {
 		if !tool.(interface{ Available() bool }).Available() {
 			t.Errorf("%s unavailable while enabled", tool.Name())
+		}
+	}
+}
+
+func TestClaudeCodeAsyncTurnLimit(t *testing.T) {
+	async, failure := toolkit.PrepareAsync(context.Background(), NewShellTool(true, 0), map[string]any{"command": "true"})
+	if failure != nil {
+		t.Fatalf("prepare async: %+v", failure)
+	}
+	for _, tc := range []struct{ configured, want time.Duration }{
+		{10 * time.Minute, asyncTurnTime},
+		{24 * time.Hour, 24 * time.Hour},
+	} {
+		tool := &claudeCodeTool{config: ClaudeCodeConfig{MaxTurnTime: tc.configured}}
+		var foreground, background claudecode.Request
+		tool.applyAsyncLimit(context.Background(), &foreground)
+		tool.applyAsyncLimit(async, &background)
+		if foreground.MaxTurnTime != 0 || background.MaxTurnTime != tc.want {
+			t.Errorf("configured %s: foreground %s, background %s, want 0 and %s", tc.configured, foreground.MaxTurnTime, background.MaxTurnTime, tc.want)
 		}
 	}
 }

@@ -414,7 +414,8 @@ func TestShellToolTimeoutSchemaHasNoStaticLimit(t *testing.T) {
 	if !ok {
 		t.Fatal("expected timeout_seconds schema")
 	}
-	// Limits are enforced per call mode at runtime, not advertised in the schema.
+	// The limit depends on the call mode, so the description states it and the
+	// call enforces it.
 	if got, present := timeout["maximum"]; present {
 		t.Fatalf("timeout_seconds should not advertise a maximum, got %v", got)
 	}
@@ -443,6 +444,56 @@ func TestShellToolTimeoutLimitsDependOnMode(t *testing.T) {
 	}
 	if _, err := tool.commandTimeout(async, map[string]any{"timeout_seconds": 1e18}); err == nil {
 		t.Fatal("huge value should be rejected, not overflow")
+	}
+}
+
+func TestShellToolRejectsBadAsyncTimeoutBeforeApproval(t *testing.T) {
+	ctx, _ := projectTestContext(t)
+	tool := NewShellTool(true, 0)
+	defer tool.Close()
+	// Without an interaction manager an approval request fails with its own
+	// error, so a timeout error shows that the timeout was checked first.
+	args := map[string]any{"command": "true", "requires_confirmation": true, "timeout_seconds": 86400.0}
+	_, failure := toolkit.PrepareAsync(ctx, tool, args)
+	if failure == nil || !strings.Contains(failure.ForLLM, "timeout_seconds") {
+		t.Fatalf("PrepareAsync() = %+v, want timeout error", failure)
+	}
+	if result := tool.Execute(ctx, args); !result.IsError || !strings.Contains(result.ForLLM, "timeout_seconds") {
+		t.Fatalf("Execute() = %+v, want timeout error", result)
+	}
+}
+
+func TestShellSessionLifetimeStartsAtPauseAndCloseIgnoresTimeout(t *testing.T) {
+	tool := NewShellTool(true, 0)
+	defer tool.Close()
+	ctx, _ := projectTestContext(t)
+	if result := tool.Execute(ctx, map[string]any{"command": "read -p 'Continue? [y/n] ' x"}); !result.AwaitingInput {
+		t.Skipf("no interactive session: %+v", result)
+	}
+	var sess *interactiveSession
+	for _, s := range tool.sessions.sessions {
+		sess = s
+	}
+	// As if the command had worked for 45 minutes before it paused.
+	sess.mu.Lock()
+	sess.startedAt = time.Now().Add(-45 * time.Minute)
+	sess.mu.Unlock()
+	tool.sessions.reapExpired(time.Now())
+	if _, err := tool.sessions.Get(sess.id, 0); err != nil {
+		t.Fatalf("session was reaped right after it paused: %v", err)
+	}
+	result := tool.Execute(ctx, map[string]any{"session_id": sess.id, "close": true, "timeout_seconds": 3600.0})
+	if result.IsError || !sess.isDone() {
+		t.Fatalf("close = %+v, done = %v", result, sess.isDone())
+	}
+	sess.mu.Lock()
+	sess.lifetimeStart = time.Now().Add(-interactiveSessionMaxLifetime)
+	sess.lastActivity = time.Now()
+	sess.mu.Unlock()
+	tool.sessions.sessions[sess.id] = sess
+	tool.sessions.reapExpired(time.Now())
+	if _, err := tool.sessions.Get(sess.id, 0); err == nil {
+		t.Fatal("session outlived its maximum lifetime")
 	}
 }
 

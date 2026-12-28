@@ -49,6 +49,9 @@ type ClaudeCodeConfig struct {
 	// DefaultModel is the model used when a run names none; empty means the
 	// CLI's own default.
 	DefaultModel string
+	// MaxTurnTime is the service's per-turn limit. Background turns get at
+	// least this long.
+	MaxTurnTime time.Duration
 	// MaxChars truncates text returned to the LLM. Default 20000.
 	MaxChars int
 }
@@ -96,7 +99,8 @@ func (t *claudeCodeTool) Parameters() map[string]any {
 	}
 }
 
-// asyncTurnTime bounds a turn started with async=true.
+// asyncTurnTime bounds a turn started with async=true, unless the configured
+// limit is higher.
 const asyncTurnTime = 12 * time.Hour
 
 func (t *claudeCodeTool) Execute(ctx context.Context, args map[string]any) *toolkit.ToolResult {
@@ -291,7 +295,7 @@ type claudeCodeTurnJSON struct {
 // up no one and may take hours.
 func (t *claudeCodeTool) applyAsyncLimit(ctx context.Context, req *claudecode.Request) {
 	if toolkit.IsAsync(ctx) {
-		req.MaxTurnTime = asyncTurnTime
+		req.MaxTurnTime = max(asyncTurnTime, t.config.MaxTurnTime)
 	}
 }
 

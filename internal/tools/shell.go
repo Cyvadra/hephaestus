@@ -253,7 +253,7 @@ func (ShellTool) AsyncCapable() bool { return true }
 func (ShellTool) Description() string {
 	return "Runs one shell command on the configured execution host in the current Project and returns stdout and stderr. If a command waits for interactive CLI input (such as a prompt, confirmation, password, or REPL), the tool pauses and returns a session_id so you can send input, control signals, or close the session on subsequent calls. For coding tasks, prefer Claude Code (claude_code_run) when it is available; for multi-step operational work, prefer a spawn or fork subagent when available, so the main conversation remains focused. Use shell directly only for simple inspection, when neither is available, or when direct main-context action is explicitly necessary. Never run low-value expansive filesystem scans such as `find /`; limit searches to relevant directories and use targeted commands. When essential data, scope, requirements, or access details are missing, ask the user for clarification rather than guessing or scanning broadly. Request user confirmation for commands that may be destructive, elevate privileges, change system state, or execute untrusted external code."
 }
-func (ShellTool) Parameters() map[string]any {
+func (t ShellTool) Parameters() map[string]any {
 	return map[string]any{"type": "object", "properties": map[string]any{
 		"command": map[string]any{
 			"type":        "string",
@@ -291,9 +291,10 @@ func (ShellTool) Parameters() map[string]any {
 			"description": "Execution directory. Defaults to the bound Project; shared temporary paths are also allowed.",
 		},
 		"timeout_seconds": map[string]any{
-			"type":        "integer",
-			"minimum":     1,
-			"description": "Maximum seconds to run the command; omit for the default. With session_id it applies only to async calls, which end the process when it passes. Longer work belongs in async=true.",
+			"type":    "integer",
+			"minimum": 1,
+			"description": fmt.Sprintf("Maximum seconds to run the command before it is terminated. Default %d, at most %d; with async=true, default %d, at most %d, so set it explicitly for longer background work. With session_id it applies only to async calls, which end the process when it passes.",
+				int(t.timeout.Seconds()), int(maxSyncCommandTimeout.Seconds()), int(defaultAsyncCommandTimeout.Seconds()), int(maxAsyncCommandTimeout.Seconds())),
 		},
 	}}
 }
@@ -306,11 +307,15 @@ func (t *ShellTool) Execute(ctx context.Context, args map[string]any) *toolkit.T
 
 type shellApprovedKey struct{}
 
-// Prepare applies the safety rules and asks for any needed approval before a
-// background call detaches from the turn whose user can answer.
+// Prepare rejects an out-of-range timeout, applies the safety rules and asks
+// for any needed approval before a background call detaches from the turn whose
+// user can answer.
 func (t *ShellTool) Prepare(ctx context.Context, args map[string]any) (context.Context, *toolkit.ToolResult) {
 	if !t.enabled {
 		return ctx, toolkit.ErrorResult("shell: disabled by server configuration")
+	}
+	if err := t.checkTimeout(ctx, args); err != nil {
+		return ctx, toolkit.ErrorResult("shell: " + err.Error())
 	}
 	what := "command"
 	text, _ := args["command"].(string)
@@ -375,6 +380,11 @@ func (t *ShellTool) run(ctx context.Context, args map[string]any) *toolkit.ToolR
 		return toolkit.ErrorResult("shell: close requires session_id")
 	}
 
+	// Before approval, so the user is not asked about a call that cannot run.
+	timeout, err := t.commandTimeout(ctx, args)
+	if err != nil {
+		return toolkit.ErrorResult("shell: " + err.Error())
+	}
 	if failure := t.approve(ctx, args, "command", command); failure != nil {
 		return failure
 	}
@@ -382,10 +392,6 @@ func (t *ShellTool) run(ctx context.Context, args map[string]any) *toolkit.ToolR
 	resolvedWorkingDir, err := t.backend.workingDirectory(ctx, workingDir)
 	if err != nil {
 		return toolkit.ErrorResult("shell: working_directory: " + err.Error())
-	}
-	timeout, err := t.commandTimeout(ctx, args)
-	if err != nil {
-		return toolkit.ErrorResult("shell: " + err.Error())
 	}
 
 	cmd, err := t.backend.interactiveCommand(ctx, command, resolvedWorkingDir)
@@ -420,11 +426,26 @@ func (t *ShellTool) commandTimeout(ctx context.Context, args map[string]any) (ti
 	// near-instant timeout.
 	if value, ok := args["timeout_seconds"].(float64); ok && value >= 1 {
 		if value > limit.Seconds() {
-			return 0, fmt.Errorf("timeout_seconds exceeds the limit for this call; use async=true for longer runs")
+			if toolkit.IsAsync(ctx) {
+				return 0, fmt.Errorf("timeout_seconds exceeds the limit of %d for background calls", int(limit.Seconds()))
+			}
+			return 0, fmt.Errorf("timeout_seconds exceeds the limit of %d; use async=true for longer runs", int(limit.Seconds()))
 		}
 		timeout = time.Duration(value) * time.Second
 	}
 	return timeout, nil
+}
+
+// checkTimeout reports an out-of-range timeout_seconds on a call it applies
+// to. Foreground calls on a session, and calls that close one, ignore it.
+func (t *ShellTool) checkTimeout(ctx context.Context, args map[string]any) error {
+	if sessionID, _ := args["session_id"].(string); strings.TrimSpace(sessionID) != "" {
+		if closeFlag, _ := args["close"].(bool); closeFlag || !toolkit.IsAsync(ctx) {
+			return nil
+		}
+	}
+	_, err := t.commandTimeout(ctx, args)
+	return err
 }
 
 // pauseResult hands a session waiting for input back to the model.
@@ -502,7 +523,7 @@ func (t *ShellTool) waitForInitialTurn(ctx context.Context, sess *interactiveSes
 
 func (t *ShellTool) continueSession(ctx context.Context, sessionID string, args map[string]any) *toolkit.ToolResult {
 	// Reject an out-of-range timeout before anything is written to the session.
-	if _, err := t.commandTimeout(ctx, args); err != nil {
+	if err := t.checkTimeout(ctx, args); err != nil {
 		return toolkit.ErrorResult("shell: " + err.Error())
 	}
 	if t.sessions == nil {
@@ -650,6 +671,7 @@ func (t *ShellTool) continueSession(ctx context.Context, sessionID string, args 
 					// As after any answered prompt, the idle timeout and
 					// maximum lifetime govern the paused session.
 					sess.clearDeadline()
+					sess.restartLifetime()
 				}
 				return pauseResult(sess)
 			}
