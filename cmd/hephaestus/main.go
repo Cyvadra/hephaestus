@@ -165,7 +165,8 @@ func main() {
 			RatioPercent:    cfg.LLMGuardRatioPercent,
 			MaxChannelBytes: cfg.LLMGuardMaxChannelBytes,
 		}).
-		WithStreamIdleTimeout(streamIdleTimeout(cfg.LLMStreamIdleTimeoutSeconds))
+		WithStreamIdleTimeout(streamIdleTimeout(cfg.LLMStreamIdleTimeoutSeconds)).
+		WithMaxRetries(cfg.LLMMaxRetries)
 	sessions := session.New(db)
 	subagentSvc := subagent.New(db)
 	toolReg.Register(tools.NewChatHistorySearchTool(db, sessions))

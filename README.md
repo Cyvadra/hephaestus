@@ -357,6 +357,7 @@ Three checks run in increasing order of cost on the content, the reasoning, and 
 | `HEPHAESTUS_LLM_REPETITION_RATIO_PERCENT` | `3.9` | A window compressing below this percentage of its size is judged degenerate; decimals allowed. |
 | `HEPHAESTUS_LLM_MAX_CHANNEL_BYTES` | `8388608` | Absolute cap per channel, for non-repetitive runaway output. |
 | `HEPHAESTUS_LLM_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | Abort a model stream that sends nothing for this long; `0` disables. |
+| `HEPHAESTUS_LLM_MAX_RETRIES` | `2` | Retry a model request this many times after a transient connection failure or a retryable HTTP status (429, 500, 503, 529); `0` disables. A stream that has already opened is never retried. |
 | `HEPHAESTUS_CHATRUN_MAX_EVENT_BYTES` | `16777216` | Cap on persisted streaming payload per run; exceeding it cancels the run. |
 | `HEPHAESTUS_MAX_AUTO_RESUMES` | `0` | How many turns finished background work (subagents and async tool calls) may start in a row without another turn, such as one from you; `0` means no limit. Three failed or cancelled ones in a row always pause until the next other turn. |
 

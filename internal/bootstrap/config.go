@@ -135,6 +135,10 @@ type Config struct {
 	// LLMStreamIdleTimeoutSeconds aborts a streamed model response that
 	// delivers no data for this long; 0 or less disables the watchdog.
 	LLMStreamIdleTimeoutSeconds int
+	// LLMMaxRetries is how many additional attempts a model request gets after
+	// a retryable HTTP status or a transient failure while establishing the
+	// connection. Zero disables retries. An opened stream is never retried.
+	LLMMaxRetries int
 	// ChatRunMaxEventBytes caps the streamed payload persisted for one chat
 	// run, as a backstop for emitters that bypass the LLM guard.
 	ChatRunMaxEventBytes int64
@@ -231,6 +235,7 @@ func Load() (*Config, error) {
 		LLMGuardRatioPercent:            env.float("HEPHAESTUS_LLM_REPETITION_RATIO_PERCENT", 3.9),
 		LLMGuardMaxChannelBytes:         env.int("HEPHAESTUS_LLM_MAX_CHANNEL_BYTES", 8<<20),
 		LLMStreamIdleTimeoutSeconds:     env.int("HEPHAESTUS_LLM_STREAM_IDLE_TIMEOUT_SECONDS", 120),
+		LLMMaxRetries:                   env.int("HEPHAESTUS_LLM_MAX_RETRIES", 2),
 		MaxAutoResumes:                  env.int("HEPHAESTUS_MAX_AUTO_RESUMES", 0),
 		ChatRunMaxEventBytes:            env.int64("HEPHAESTUS_CHATRUN_MAX_EVENT_BYTES", 16<<20),
 		EnvironmentLocation:             strings.TrimSpace(os.Getenv("HEPHAESTUS_ENV_LOCATION")),
@@ -292,6 +297,9 @@ func Load() (*Config, error) {
 	}
 	if cfg.DrainTimeout <= 0 {
 		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_DRAIN_TIMEOUT_SECONDS must be positive")
+	}
+	if cfg.LLMMaxRetries < 0 {
+		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_LLM_MAX_RETRIES cannot be negative")
 	}
 	if cfg.ChannelImageTextWait <= 0 {
 		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_CHANNEL_IMAGE_TEXT_WAIT_SECONDS must be positive")

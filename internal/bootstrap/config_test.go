@@ -370,6 +370,30 @@ func TestLoadDrainTimeout(t *testing.T) {
 	}
 }
 
+func TestLoadLLMMaxRetries(t *testing.T) {
+	t.Setenv("HEPHAESTUS_DATABASE_URL", "test-dsn")
+	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LLMMaxRetries != 2 {
+		t.Fatalf("default LLMMaxRetries = %d, want 2", cfg.LLMMaxRetries)
+	}
+
+	t.Setenv("HEPHAESTUS_LLM_MAX_RETRIES", "0")
+	if cfg, err = Load(); err != nil || cfg.LLMMaxRetries != 0 {
+		t.Fatalf("LLMMaxRetries = %d err=%v, want 0", cfg.LLMMaxRetries, err)
+	}
+
+	t.Setenv("HEPHAESTUS_LLM_MAX_RETRIES", "-1")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load accepted a negative retry count")
+	}
+}
+
 func TestLoadHandoffSocket(t *testing.T) {
 	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
 	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")

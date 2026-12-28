@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -638,5 +639,177 @@ func TestCallStreamGuardDisabledHonoursConfig(t *testing.T) {
 	// surface that as either the context error or a truncated final chunk.
 	if err == nil {
 		t.Fatal("expected the stream to end on the context deadline")
+	}
+}
+
+// resetConnection resets the client's TCP connection without sending a
+// response, producing the "connection reset by peer" error seen when the
+// provider's network drops a request before headers arrive.
+func resetConnection(w http.ResponseWriter) {
+	hijacker, ok := w.(http.Hijacker)
+	if !ok {
+		return
+	}
+	conn, _, err := hijacker.Hijack()
+	if err != nil {
+		return
+	}
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		_ = tcp.SetLinger(0)
+	}
+	_ = conn.Close()
+}
+
+func writeModelList(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{"data":[{"id":"deepseek-flash"}]}`))
+}
+
+func TestCallStreamRetriesTransientSendFailureBeforeHeaders(t *testing.T) {
+	var chatRequests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/models" {
+			writeModelList(w)
+			return
+		}
+		if chatRequests.Add(1) == 1 {
+			resetConnection(w)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer server.Close()
+
+	client := &Client{ds4: newDS4Client("test").WithBaseURL(server.URL)}
+	response, err := client.CallStream(context.Background(), registry.Identity{}, []store.ChatMessage{{Role: ds4.RoleUser, Content: "Hello"}}, nil, nil)
+	if err != nil {
+		t.Fatalf("CallStream() error = %v", err)
+	}
+	if response.Content() != "done" {
+		t.Fatalf("response content = %q, want done", response.Content())
+	}
+	if got := chatRequests.Load(); got != 2 {
+		t.Fatalf("chat requests = %d, want 2 (one reset attempt plus the retry)", got)
+	}
+}
+
+func TestCallStreamDoesNotRetryAfterStreamOpens(t *testing.T) {
+	var chatRequests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/models" {
+			writeModelList(w)
+			return
+		}
+		chatRequests.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"))
+		w.(http.Flusher).Flush()
+		resetConnection(w)
+	}))
+	defer server.Close()
+
+	client := &Client{ds4: newDS4Client("test").WithBaseURL(server.URL)}
+	_, err := client.CallStream(context.Background(), registry.Identity{}, []store.ChatMessage{{Role: ds4.RoleUser, Content: "Hello"}}, nil, nil)
+	var incomplete *IncompleteResponseError
+	if !errors.As(err, &incomplete) {
+		t.Fatalf("CallStream() error = %v, want *IncompleteResponseError", err)
+	}
+	if incomplete.Message.Content != "partial" {
+		t.Fatalf("partial content = %q, want partial", incomplete.Message.Content)
+	}
+	if got := chatRequests.Load(); got != 1 {
+		t.Fatalf("chat requests = %d, want 1: an opened stream must not be retried", got)
+	}
+}
+
+func TestCallStreamRetryWaitDoesNotCountAsIdle(t *testing.T) {
+	var chatRequests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/models" {
+			writeModelList(w)
+			return
+		}
+		if chatRequests.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\n"))
+	}))
+	defer server.Close()
+
+	client := NewWithBaseURL("test", server.URL).WithStreamIdleTimeout(500 * time.Millisecond)
+	resp, err := client.CallStream(context.Background(), registry.Identity{}, []store.ChatMessage{{Role: ds4.RoleUser, Content: "Hello"}}, nil, nil)
+	if err != nil || resp.Content() != "done" {
+		t.Fatalf("CallStream() = %v, %v, want done", resp, err)
+	}
+}
+
+func TestCallStreamSilentRetryStillAborts(t *testing.T) {
+	var chatRequests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/models" {
+			writeModelList(w)
+			return
+		}
+		if chatRequests.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client := NewWithBaseURL("test", server.URL).WithStreamIdleTimeout(200 * time.Millisecond)
+	_, err := client.CallStream(ctx, registry.Identity{}, []store.ChatMessage{{Role: ds4.RoleUser, Content: "Hello"}}, nil, nil)
+	if !errors.Is(err, ErrStreamIdle) {
+		t.Fatalf("CallStream() error = %v, want ErrStreamIdle", err)
+	}
+}
+
+func TestCallRetriesRetryableHTTPStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		retries   int
+		status    int
+		wantCalls int32
+		wantErr   bool
+	}{
+		{name: "service unavailable then success", retries: 1, status: http.StatusServiceUnavailable, wantCalls: 2},
+		{name: "retries disabled", retries: 0, status: http.StatusServiceUnavailable, wantCalls: 1, wantErr: true},
+		{name: "bad request is not retried", retries: 2, status: http.StatusBadRequest, wantCalls: 1, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var chatRequests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/models" {
+					writeModelList(w)
+					return
+				}
+				if chatRequests.Add(1) == 1 || tc.wantErr {
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(`{"error":{"message":"try again"}}`))
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}`))
+			}))
+			defer server.Close()
+
+			client := NewWithBaseURL("test", server.URL).WithMaxRetries(tc.retries)
+			_, err := client.Call(context.Background(), registry.Identity{}, []store.ChatMessage{{Role: ds4.RoleUser, Content: "Hello"}}, nil)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Call() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if got := chatRequests.Load(); got != tc.wantCalls {
+				t.Fatalf("chat requests = %d, want %d", got, tc.wantCalls)
+			}
+		})
 	}
 }

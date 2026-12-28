@@ -33,6 +33,39 @@ const continuationMaxTokens = 8192
 // without delivering a chunk before it is aborted.
 const DefaultStreamIdleTimeout = 120 * time.Second
 
+// DefaultMaxRetries is the number of additional attempts a request gets when
+// its connection cannot be established (reset, refused, broken pipe, temporary
+// DNS failure, or TLS handshake timeout) or the provider returns a retryable
+// HTTP status (429, 500, 503, 529). Dial and response-header timeouts are not
+// retried, and neither is a response stream that has opened.
+const DefaultMaxRetries = 2
+
+// maxRetryDelay is the longest ds4 waits before retrying a request, including
+// a Retry-After hint.
+const maxRetryDelay = 30 * time.Second
+
+type idleResetKey struct{}
+
+// attemptTransport restarts the stream idle timer carried by a request's
+// context for every HTTP attempt, so failed attempts and the waits between
+// them do not use up the time the next attempt has to deliver data.
+type attemptTransport struct{ base http.RoundTripper }
+
+func (t attemptTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	reset, ok := req.Context().Value(idleResetKey{}).(func(extra time.Duration))
+	if !ok {
+		return t.base.RoundTrip(req)
+	}
+	reset(0)
+	resp, err := t.base.RoundTrip(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		// Allow for the wait before a retry, but keep the timer running: it
+		// also bounds reading the error body.
+		reset(maxRetryDelay)
+	}
+	return resp, err
+}
+
 var (
 	errStreamFinished   = errors.New("llm: stream finished")
 	errStreamDegenerate = errors.New("llm: stream degenerate")
@@ -56,6 +89,18 @@ type Client struct {
 // negative value disables the watchdog.
 func (c *Client) WithStreamIdleTimeout(d time.Duration) *Client {
 	c.streamIdle = d
+	return c
+}
+
+// WithMaxRetries sets how many additional times a request is retried after a
+// retryable HTTP status or a transient failure while the connection is being
+// established. Zero or a negative value disables retries. A response stream
+// that has already opened is never retried.
+func (c *Client) WithMaxRetries(n int) *Client {
+	if n < 0 {
+		n = 0
+	}
+	c.ds4.WithRetry(n)
 	return c
 }
 
@@ -88,10 +133,14 @@ var (
 // Every backend shares one HTTP client, whose proxy policy (netproxy.Func)
 // reaches DeepSeek's official API directly and sends the local and Anthropic
 // backends through the environment's proxy. Its other settings mirror ds4's
-// default transport.
+// default transport. ds4's retry budget is enabled by default so a transient
+// connection reset, TLS handshake timeout, or retryable HTTP status while
+// establishing a request does not fail the turn; streams that have already
+// opened are not retried.
 func newDS4Client(apiKey string) *ds4.Client {
 	return ds4.New(apiKey).
-		WithHTTPClient(&http.Client{Transport: &http.Transport{
+		WithRetry(DefaultMaxRetries).
+		WithHTTPClient(&http.Client{Transport: attemptTransport{&http.Transport{
 			Proxy: netproxy.Func,
 			DialContext: (&net.Dialer{
 				Timeout:   30 * time.Second,
@@ -99,7 +148,7 @@ func newDS4Client(apiKey string) *ds4.Client {
 			}).DialContext,
 			TLSHandshakeTimeout:   10 * time.Second,
 			ResponseHeaderTimeout: 120 * time.Second,
-		}}).
+		}}}).
 		WithOfficialProtocol(ds4.ProtocolChat).
 		WithLocalProtocol(ds4.ProtocolChat).
 		WithAnthropicProtocol(ds4.ProtocolAnthropic)
@@ -252,7 +301,8 @@ func (c *Client) stream(ctx context.Context, builder *ds4.ChatBuilder, onDelta f
 	// A provider or proxy can stop sending while keeping the connection
 	// open; without this watchdog the read blocks forever and the run never
 	// finishes. The timer is reset on every chunk, so it bounds silence, not
-	// total duration. It also covers the wait for the first chunk.
+	// total duration. It also covers the wait for the first chunk, starting
+	// over with each attempt when the request is retried.
 	streamCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	resetIdle := func() {}
@@ -262,6 +312,9 @@ func (c *Client) stream(ctx context.Context, builder *ds4.ChatBuilder, onDelta f
 		})
 		defer timer.Stop()
 		resetIdle = func() { timer.Reset(idle) }
+		streamCtx = context.WithValue(streamCtx, idleResetKey{}, func(extra time.Duration) {
+			timer.Reset(idle + extra)
+		})
 	}
 
 	var content, reasoning strings.Builder
