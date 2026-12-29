@@ -352,7 +352,7 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 | `HEPHAESTUS_LLM_REPETITION_RATIO_PERCENT` | `3.9` | 窗口压缩后小于原大小该百分比即判定退化，可用小数。 |
 | `HEPHAESTUS_LLM_MAX_CHANNEL_BYTES` | `8388608` | 单个通道的绝对上限，用于非重复型的失控输出。 |
 | `HEPHAESTUS_LLM_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | 模型流在该时长内没有任何数据即中止；`0` 表示关闭。 |
-| `HEPHAESTUS_LLM_MAX_RETRIES` | `2` | 模型请求遇到临时连接失败或可重试的 HTTP 状态码（429、500、503、529）时最多重试的次数；`0` 表示不重试。已经开始的流不会重试。 |
+| `HEPHAESTUS_LLM_MAX_RETRIES` | `2` | 模型请求遇到临时连接失败或可重试的 HTTP 状态码（429、500、503、529）时最多重试的次数；`0` 表示不重试。流在收到任何数据前触发空闲超时，同样会重试；已经收到数据的流不会重试。 |
 | `HEPHAESTUS_CHATRUN_MAX_EVENT_BYTES` | `16777216` | 单次运行持久化的流式载荷上限；超出即取消该运行。 |
 | `HEPHAESTUS_MAX_AUTO_RESUMES` | `0` | 后台工作（子 Agent 与异步工具调用）完成后，在没有其他轮次（如你的消息）的情况下最多连续自动开启的轮次数；`0` 表示不限。连续三次失败或被取消时总会暂停，直到出现其他轮次。 |
 

@@ -39,7 +39,8 @@ const DefaultStreamIdleTimeout = 120 * time.Second
 // its connection cannot be established (reset, refused, broken pipe, temporary
 // DNS failure, or TLS handshake timeout) or the provider returns a retryable
 // HTTP status (429, 500, 503, 529). Dial and response-header timeouts are not
-// retried, and neither is a response stream that has opened.
+// retried. A stream that hits its idle timeout is retried only if it has not
+// delivered any chunk.
 const DefaultMaxRetries = 2
 
 // maxRetryDelay is the longest ds4 waits before retrying a request, including
@@ -59,8 +60,8 @@ type idleResetKey struct{}
 // It also retries model discovery, which ds4 sends once, outside its own
 // retry budget.
 type attemptTransport struct {
-	base             http.RoundTripper
-	discoveryRetries *atomic.Int32
+	base       http.RoundTripper
+	maxRetries *atomic.Int32
 }
 
 func (t attemptTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -69,7 +70,7 @@ func (t attemptTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	for n := 0; ; n++ {
 		resp, err := t.attempt(req)
-		if n >= int(t.discoveryRetries.Load()) || !isRetryableDiscovery(req.Context(), resp, err) {
+		if n >= int(t.maxRetries.Load()) || !isRetryableDiscovery(req.Context(), resp, err) {
 			return resp, err
 		}
 		if resp != nil {
@@ -133,9 +134,10 @@ var ErrStreamIdle = errors.New("llm: stream idle timeout")
 // Client wraps a ds4.Client with Identity-aware request building.
 type Client struct {
 	ds4 *ds4.Client
-	// discoveryRetries is shared with the transport of ds4's HTTP client.
-	discoveryRetries *atomic.Int32
-	guard            GuardConfig
+	// maxRetries bounds the retries of silent streams. It is shared with the
+	// transport of ds4's HTTP client, which applies it to model discovery.
+	maxRetries *atomic.Int32
+	guard      GuardConfig
 	// streamIdle is the per-chunk idle limit for streamed responses. Zero
 	// means DefaultStreamIdleTimeout; negative disables the watchdog.
 	streamIdle time.Duration
@@ -151,14 +153,15 @@ func (c *Client) WithStreamIdleTimeout(d time.Duration) *Client {
 
 // WithMaxRetries sets how many additional times a request is retried after a
 // retryable HTTP status or a transient failure while the connection is being
-// established. Zero or a negative value disables retries. A response stream
-// that has already opened is never retried.
+// established, or after a stream stays idle without delivering any chunk. Zero
+// or a negative value disables retries. A stream that has delivered a chunk is
+// never retried.
 func (c *Client) WithMaxRetries(n int) *Client {
 	if n < 0 {
 		n = 0
 	}
 	c.ds4.WithRetry(n)
-	c.discoveryRetries.Store(int32(n))
+	c.maxRetries.Store(int32(n))
 	return c
 }
 
@@ -205,7 +208,7 @@ func newClient(apiKey string) *Client {
 	retries.Store(DefaultMaxRetries)
 	client := ds4.New(apiKey).
 		WithRetry(DefaultMaxRetries).
-		WithHTTPClient(&http.Client{Transport: attemptTransport{discoveryRetries: retries, base: &http.Transport{
+		WithHTTPClient(&http.Client{Transport: attemptTransport{maxRetries: retries, base: &http.Transport{
 			Proxy: netproxy.Func,
 			DialContext: (&net.Dialer{
 				Timeout:   30 * time.Second,
@@ -217,7 +220,7 @@ func newClient(apiKey string) *Client {
 		WithOfficialProtocol(ds4.ProtocolChat).
 		WithLocalProtocol(ds4.ProtocolChat).
 		WithAnthropicProtocol(ds4.ProtocolAnthropic)
-	return &Client{ds4: client, discoveryRetries: retries}
+	return &Client{ds4: client, maxRetries: retries}
 }
 
 // New creates a Client authenticated with apiKey.
@@ -365,7 +368,26 @@ func withoutToolCalls(messages []store.ChatMessage) []store.ChatMessage {
 	return out
 }
 
+// stream runs a streamed request, sending it again if it goes idle before its
+// first chunk. Nothing has reached the caller then, so a retry cannot repeat
+// output.
 func (c *Client) stream(ctx context.Context, builder *ds4.ChatBuilder, onDelta func(StreamDelta)) (*ds4.ChatResponse, error) {
+	var retries int
+	if c.maxRetries != nil {
+		retries = int(c.maxRetries.Load())
+	}
+	for n := 0; ; n++ {
+		received := false
+		resp, err := c.streamOnce(ctx, builder, onDelta, &received)
+		if n >= retries || received || ctx.Err() != nil || !errors.Is(err, ErrStreamIdle) {
+			return resp, err
+		}
+		log.Printf("llm: retrying silent stream (%d of %d)", n+1, retries)
+	}
+}
+
+// streamOnce makes one streamed request and sets received once a chunk arrives.
+func (c *Client) streamOnce(ctx context.Context, builder *ds4.ChatBuilder, onDelta func(StreamDelta), received *bool) (*ds4.ChatResponse, error) {
 	// A provider or proxy can stop sending while keeping the connection
 	// open; without this watchdog the read blocks forever and the run never
 	// finishes. The timer is reset on every chunk, so it bounds silence, not
@@ -398,6 +420,7 @@ func (c *Client) stream(ctx context.Context, builder *ds4.ChatBuilder, onDelta f
 	var degenerate *DegenerateOutputError
 
 	err := builder.StreamWithContext(streamCtx, func(chunk ds4.ChatStreamChunk) error {
+		*received = true
 		resetIdle()
 		finished := false
 		for _, choice := range chunk.Choices {

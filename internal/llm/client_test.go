@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -97,6 +98,50 @@ func TestCallStreamAbortsWhenStreamGoesSilent(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
 		t.Fatalf("idle abort took %v", elapsed)
+	}
+}
+
+func TestCallStreamRetriesStreamSilentBeforeFirstChunk(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		retries, silent int
+		wantRequests    int32
+		wantErr         error
+	}{
+		{name: "recovers", retries: 2, silent: 2, wantRequests: 3},
+		{name: "exhausted", retries: 1, silent: 5, wantRequests: 2, wantErr: ErrStreamIdle},
+		{name: "disabled", retries: 0, silent: 5, wantRequests: 1, wantErr: ErrStreamIdle},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/models" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"data":[{"id":"deepseek-flash"}]}`))
+					return
+				}
+				// Reading the body lets the server notice the client leaving.
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.(http.Flusher).Flush()
+				if int(requests.Add(1)) <= test.silent {
+					<-r.Context().Done()
+					return
+				}
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n"))
+			}))
+			defer server.Close()
+
+			client := newClient("test").WithStreamIdleTimeout(200 * time.Millisecond).WithMaxRetries(test.retries)
+			client.ds4.WithBaseURL(server.URL)
+			_, err := client.CallStream(context.Background(), registry.Identity{}, []store.ChatMessage{{Role: ds4.RoleUser, Content: "Hello"}}, nil, nil)
+			if !errors.Is(err, test.wantErr) {
+				t.Fatalf("CallStream() error = %v, want %v", err, test.wantErr)
+			}
+			if got := requests.Load(); got != test.wantRequests {
+				t.Fatalf("requests = %d, want %d", got, test.wantRequests)
+			}
+		})
 	}
 }
 
