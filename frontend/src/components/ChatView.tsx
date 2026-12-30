@@ -18,7 +18,7 @@ import Composer from './Composer'
 import GenerationProgress, { type StreamActivity } from './GenerationProgress'
 import Markdown from './Markdown'
 import { appendTerminalOutput, renderTerminalOutput } from '../lib/terminalOutput'
-import { parseAttachmentPrefix, pendingAttachmentPrefix } from '../lib/attachments'
+import { fileLimitViolation, parseAttachmentPrefix, pendingAttachmentPrefix } from '../lib/attachments'
 import { isTerminalSubagentStatus } from '../lib/subagentRuns'
 import { conciergeComposerOptions, composerReasoningEffort, rememberWebSearchPreference, sessionOptionOverrides, supportsWebSearch, webSearchSelectable, WEB_TOOL_GROUP, type AuthorizationMode } from '../lib/composerOptions'
 import { useStickToBottom } from '../lib/useStickToBottom'
@@ -217,7 +217,11 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   const composerKey = draftKey(resolvedSessionId, project)
   const draftRevision = useSyncExternalStore(composerDrafts.subscribe, composerDrafts.getRevision)
   const [pendingFiles, setPendingFiles] = useState<File[]>([])
-  useLayoutEffect(() => setPendingFiles(composerDrafts.get(composerKey).files), [composerKey, draftRevision])
+  const [filesError, setFilesError] = useState<string | null>(null)
+  useLayoutEffect(() => {
+    setPendingFiles(composerDrafts.get(composerKey).files)
+    setFilesError(null)
+  }, [composerKey, draftRevision])
   useEffect(() => {
     // Without a session there is no history that could hold the message.
     if (resolvedSessionId == null) composerDrafts.reconcile(composerKey, [])
@@ -609,10 +613,17 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   const handleFilesChange = useCallback((next: File[]) => {
     // Restoring a message can exceed the limits; removing files must still work.
     const removing = next.length < pendingFiles.length
-    if (!removing && (next.length > 5 || next.some(file => file.size > 50 * 1024 * 1024) || next.reduce((total, file) => total + file.size, 0) > 250 * 1024 * 1024)) return
+    const violation = removing ? null : fileLimitViolation(next)
+    if (violation) {
+      setFilesError(violation.kind === 'fileTooLarge'
+        ? t('chat.files.fileTooLarge', { names: violation.names.join(', ') })
+        : t(`chat.files.${violation.kind}`))
+      return
+    }
+    setFilesError(null)
     setPendingFiles(next)
     composerDrafts.update(composerKey, { files: next })
-  }, [composerKey, pendingFiles])
+  }, [composerKey, pendingFiles, t])
 
   const toggleSessionSetting = useCallback(async (kind: 'toolgroup' | 'plugin', key: 'tool_groups' | 'plugins', name: string, active: boolean) => {
     if (resolvedSessionId == null || streaming) return false
@@ -1345,7 +1356,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   }, [pendingSteering, resolvedSessionId])
 
   const handleForkAtMessage = useCallback(async (messageId: number) => {
-    if (resolvedSessionId == null || streaming || forking) return
+    if (resolvedSessionId == null || forking) return
     setForking(true)
     setError(null)
     try {
@@ -1356,7 +1367,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     } finally {
       setForking(false)
     }
-  }, [forking, onSessionCreated, resolvedSessionId, streaming])
+  }, [forking, onSessionCreated, resolvedSessionId])
 
   const handlePermissionResponse = useCallback(async (_request: import('../api/types').InteractionRequest, approved: boolean): Promise<boolean> => {
   if (resolvedSessionId == null) return false
@@ -1587,9 +1598,11 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
                   onEditAssistant={(content) => handleEditAssistant(item.message.ID, content)}
                   editSaving={editingMessageId === item.message.ID}
                   editDisabled={streaming || editingMessageId != null}
-                  forkDisabled={streaming || forking}
+                  forkDisabled={forking}
                   readOnly={isSubagentSession}
-                  onFork={isSubagentSession || idx === lastAssistantIdx ? undefined : () => void handleForkAtMessage(item.message.ID)}
+                  // A turn is stored only once it ends, so every reply listed
+                  // during a run is complete and safe to fork from.
+                  onFork={isSubagentSession || (idx === lastAssistantIdx && !streaming) ? undefined : () => void handleForkAtMessage(item.message.ID)}
                   onRegenerate={!isSubagentSession && idx === lastAssistantIdx && !streaming ? () => handleRegenerate(item.message.ID) : undefined}
                   onContinue={!isSubagentSession && item.message.ID === localLeafId && idx === lastAssistantIdx && !streaming && item.message.Content.trim() && (!item.message.ToolCalls || item.message.ToolCalls.length === 0)
                     ? () => handleContinue(item.message.ID)
@@ -1685,6 +1698,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     pendingSteering={pendingSteering?.text ?? null}
     onCancelSteering={handleCancelSteering}
         files={pendingFiles}
+        filesError={filesError}
         onFilesChange={handleFilesChange}
         // The composer reads and writes the effective 联网 state: a session whose
         // web tool group is not active yet shows up as off, so switching it on

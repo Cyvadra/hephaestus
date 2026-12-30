@@ -10,6 +10,7 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -33,6 +34,9 @@ import (
 const (
 	defaultApprovalTimeout = 30 * time.Second
 	defaultTextImageWait   = 900 * time.Millisecond
+	maxQueuedMessages      = 16
+	queueFullResponse      = "Too many messages are waiting for the current task, so this one was not accepted. Send it again later, or use /stop."
+	attachmentsIgnored     = "The attached files were ignored: this command does not take any."
 
 	approvalConfirmedChinese              = "确认"
 	automaticApprovalEnableChinese        = "全部同意"
@@ -42,7 +46,7 @@ const (
 	automaticApprovalEnableSessionEnglish = "allow all operations in this session"
 	automaticApprovalCancelEnglish        = "cancel automatic approval"
 
-	approvalPrompt                    = "\nReply \"确认\" or \"yes\" to approve; any other reply denies. Approval is automatic after the timeout."
+	approvalPrompt                    = "\nReply \"确认\" or \"yes\" to approve; any other reply denies, including /new, /clear and /switch. Other slash commands do not answer this request. Approval is automatic after the timeout."
 	automaticApprovalPrompt           = "\nReply \"全部同意\" or \"approve all\" to allow later operations in this session; reply \"取消自动授权\" or \"cancel automatic approval\" to turn this off."
 	automaticApprovalEnabledResponse  = "已允许当前会话中的后续操作。\nAutomatic approval is enabled for this session."
 	automaticApprovalDisabledResponse = "已取消当前会话的自动授权。\nAutomatic approval is disabled for this session."
@@ -50,7 +54,7 @@ const (
 
 // Service owns external channels and routes each chat through one serialized
 // message stack. Approval responses bypass the stack because the active turn
-// is blocked waiting for them.
+// is blocked waiting for them, as do commands that control or inspect it.
 type Service struct {
 	db                  *gorm.DB
 	registries          *registry.Store
@@ -66,12 +70,21 @@ type Service struct {
 	textImageWait       time.Duration
 	imageTextWait       time.Duration
 
-	mu       sync.Mutex
-	queues   map[string]chan channels.InboundMessage
-	pending  map[string]pendingInteraction
+	mu      sync.Mutex
+	queues  map[string]chan channels.InboundMessage
+	pending map[string]pendingInteraction
+	// sessionChanges counts each chat's session-changing commands that are
+	// queued or running. Commands sent after one must see its outcome.
+	sessionChanges map[string]int
+	// readOnly holds each chat's waiting read-only commands. A key is present
+	// while a goroutine is draining it.
+	readOnly map[string][]channels.InboundMessage
 	stopped  bool
 	workers  sync.WaitGroup
 	stopOnce sync.Once
+
+	// bindMu makes finding or creating a chat's session atomic.
+	bindMu sync.Mutex
 }
 
 type pendingInteraction struct {
@@ -91,6 +104,7 @@ func New(db *gorm.DB, registries *registry.Store, sessions *session.Service, pip
 		channels:            configured, timeout: defaultApprovalTimeout,
 		textImageWait: defaultTextImageWait, imageTextWait: 30 * time.Second,
 		queues: map[string]chan channels.InboundMessage{}, pending: map[string]pendingInteraction{},
+		sessionChanges: map[string]int{}, readOnly: map[string][]channels.InboundMessage{},
 	}
 }
 
@@ -146,7 +160,12 @@ func (s *Service) handleInbound(ctx context.Context, message channels.InboundMes
 		s.processAutomaticApproval(ctx, message, autoApproval)
 		return
 	}
-	if !isPriorityCommand(message.Content) {
+	// A slash command is never the answer to a pending prompt, except that
+	// abandoning the session denies a permission request: left waiting behind
+	// the blocked turn, the command would let the request be approved.
+	isCommand := isKnownCommand(message.Content)
+	changesSession := isSessionChangeCommand(message.Content)
+	if !isCommand || changesSession {
 		if err := s.recoverPending(message); err != nil {
 			if external := s.findChannel(message.Channel); external != nil {
 				_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: "Could not check pending interaction: " + err.Error()})
@@ -155,23 +174,27 @@ func (s *Service) handleInbound(ctx context.Context, message channels.InboundMes
 		}
 	}
 	s.mu.Lock()
+	if s.sessionChanges[key] > 0 && dependsOnSession(message.Content) {
+		s.mu.Unlock()
+		s.enqueue(ctx, message)
+		return
+	}
 	if isPriorityCommand(message.Content) {
 		if isStopCommand(message.Content) {
 			delete(s.pending, key)
 		}
 		s.mu.Unlock()
-		// /btw answers from committed context and writes nothing, so it runs
-		// off the inbound loop: a slow side answer must not delay /stop or the
-		// next message. /stop and /steer stay inline to keep their ordering
-		// relative to the queued turn.
-		if isSideQuestionCommand(message.Content) {
-			s.startSideQuestion(ctx, message)
+		// Read-only commands run off the inbound loop: a slow side answer or
+		// a long replay must not delay /stop or the next message. Commands
+		// that control the run stay inline to keep their order.
+		if isReadOnlyCommand(message.Content) {
+			s.startReadOnlyCommand(ctx, message)
 			return
 		}
 		s.processPriorityCommand(ctx, message)
 		return
 	}
-	if pending, ok := s.pending[key]; ok {
+	if pending, ok := s.pending[key]; ok && (!isCommand || changesSession && pending.kind == interaction.EventAskPermission) {
 		if pending.kind == interaction.EventAskQuestions {
 			if strings.TrimSpace(message.Content) == "" {
 				s.mu.Unlock()
@@ -187,8 +210,8 @@ func (s *Service) handleInbound(ctx context.Context, message channels.InboundMes
 			if errors.Is(err, interaction.ErrNoPending) || errors.Is(err, interaction.ErrRequestMismatch) {
 				// The question was already answered or cancelled elsewhere;
 				// this is an ordinary chat message, so queue it normally.
-				s.mu.Lock()
-				goto enqueue
+				s.enqueue(ctx, message)
+				return
 			}
 			// The reply did not form valid answers. The tool is still
 			// waiting, so keep routing replies to it and tell the user why.
@@ -211,8 +234,8 @@ func (s *Service) handleInbound(ctx context.Context, message channels.InboundMes
 			if errors.Is(err, interaction.ErrNoPending) || errors.Is(err, interaction.ErrRequestMismatch) {
 				// Already answered (e.g. via /interact) or cancelled: this is
 				// an ordinary chat message, so queue it normally.
-				s.mu.Lock()
-				goto enqueue
+				s.enqueue(ctx, message)
+				return
 			}
 			s.mu.Lock()
 			if _, exists := s.pending[key]; !exists {
@@ -222,25 +245,50 @@ func (s *Service) handleInbound(ctx context.Context, message channels.InboundMes
 			if external := s.findChannel(message.Channel); external != nil {
 				_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: "Could not deliver approval: " + err.Error()})
 			}
+			return
+		}
+		if changesSession {
+			s.enqueue(ctx, message)
 		}
 		return
 	}
-enqueue:
+	s.mu.Unlock()
+	s.enqueue(ctx, message)
+}
+
+// enqueue adds message to its chat's stack, behind any running turn. It never
+// waits for room, so a long turn cannot tie up the channel's inbound workers.
+func (s *Service) enqueue(ctx context.Context, message channels.InboundMessage) {
+	key := bindingKey(message.Channel, message.ChatID)
+	s.mu.Lock()
 	if s.stopped {
 		s.mu.Unlock()
+		removeAttachments(message.Attachments)
 		return
 	}
 	queue := s.queues[key]
 	if queue == nil {
-		queue = make(chan channels.InboundMessage, 16)
+		queue = make(chan channels.InboundMessage, maxQueuedMessages)
 		s.queues[key] = queue
 		s.workers.Add(1)
 		go s.runStack(ctx, queue)
 	}
-	s.mu.Unlock()
+	accepted := false
 	select {
 	case queue <- message:
-	case <-ctx.Done():
+		accepted = true
+		if isSessionChangeCommand(message.Content) {
+			s.sessionChanges[key]++
+		}
+	default:
+	}
+	s.mu.Unlock()
+	if accepted {
+		return
+	}
+	removeAttachments(message.Attachments)
+	if external := s.findChannel(message.Channel); external != nil {
+		_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: queueFullResponse})
 	}
 }
 
@@ -249,65 +297,170 @@ func isStopCommand(text string) bool {
 	return len(fields) > 0 && fields[0] == "/stop"
 }
 
-// isPriorityCommand reports whether text must bypass the per-chat queue.
-// /stop, /steer and /tasks control work already running; /btw is an
-// ephemeral read-only question that should answer while the run continues.
+// isKnownCommand reports whether text is one of the platform's slash commands.
+// Other text starting with a slash, such as a path, is an ordinary message.
+func isKnownCommand(text string) bool {
+	fields := strings.Fields(text)
+	return len(fields) > 0 && strings.HasPrefix(fields[0], "/") && slices.Contains(command.Names(), fields[0][1:])
+}
+
+// isPriorityCommand reports whether text must bypass the per-chat queue:
+// commands that control running work, and those that only read. The remaining
+// commands change the session, so they keep their place among the messages
+// that were sent before and after them.
 func isPriorityCommand(text string) bool {
 	fields := strings.Fields(text)
 	if len(fields) == 0 {
 		return false
 	}
 	switch fields[0] {
-	case "/stop", "/steer", "/tasks", "/btw", "/interact":
+	case "/stop", "/steer", "/tasks", "/interact", "/goal":
+		return true
+	default:
+		return isReadOnlyCommand(text)
+	}
+}
+
+// isReadOnlyCommand reports whether text is a command that changes nothing.
+// These run outside the priority path's inline execution because an answer may
+// take as long as a turn.
+func isReadOnlyCommand(text string) bool {
+	fields := strings.Fields(text)
+	if len(fields) == 0 {
+		return false
+	}
+	switch fields[0] {
+	case "/btw", "/help", "/ping", "/status", "/list", "/detail", "/last", "/replay":
 		return true
 	default:
 		return false
 	}
 }
 
-// isSideQuestionCommand reports whether text is a /btw aside. It runs outside
-// the priority path's inline execution because its answer may take as long as
-// a turn.
-func isSideQuestionCommand(text string) bool {
+// isSessionChangeCommand reports whether text may bind the chat to another
+// session or replace the settings of the current one.
+func isSessionChangeCommand(text string) bool {
 	fields := strings.Fields(text)
-	return len(fields) > 0 && fields[0] == "/btw"
+	return len(fields) > 0 && slices.Contains([]string{"/new", "/clear", "/switch"}, fields[0])
 }
 
-// startSideQuestion runs /btw on its own goroutine so the inbound loop keeps
-// processing /stop and later messages. The goroutine is tracked by workers so
-// Stop still drains it.
-func (s *Service) startSideQuestion(ctx context.Context, message channels.InboundMessage) {
+// dependsOnSession reports whether text is a priority command whose outcome
+// depends on which session is bound. Those that control the running turn are
+// left out: they are about that turn, whatever is queued behind it.
+func dependsOnSession(text string) bool {
+	fields := strings.Fields(text)
+	return len(fields) > 0 && slices.Contains([]string{"/goal", "/btw", "/status", "/list", "/detail", "/last", "/replay"}, fields[0])
+}
+
+// startReadOnlyCommand runs a command off the inbound loop, which keeps
+// processing /stop and later messages. Each chat's commands run in the order
+// they were sent, except /btw: its answer may take as long as a turn, so it
+// must not hold up the others. The goroutines are tracked by workers so Stop
+// still drains them.
+func (s *Service) startReadOnlyCommand(ctx context.Context, message channels.InboundMessage) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.stopped {
-		s.mu.Unlock()
+		removeAttachments(message.Attachments)
 		return
 	}
-	s.workers.Go(func() {
-		s.processPriorityCommand(ctx, message)
-	})
-	s.mu.Unlock()
+	if strings.Fields(message.Content)[0] == "/btw" {
+		s.workers.Go(func() { s.processPriorityCommand(ctx, message) })
+		return
+	}
+	key := bindingKey(message.Channel, message.ChatID)
+	waiting, draining := s.readOnly[key]
+	s.readOnly[key] = append(waiting, message)
+	if !draining {
+		s.workers.Go(func() { s.drainReadOnly(ctx, key) })
+	}
 }
 
-// processPriorityCommand bypasses the per-chat message queue so live run
-// controls can affect the turn currently occupying that queue. /btw also
-// lands here because it must not wait for the queued turn, but it is invoked
-// from startSideQuestion's goroutine so the inbound loop stays responsive.
+// drainReadOnly runs a chat's waiting read-only commands until none is left.
+func (s *Service) drainReadOnly(ctx context.Context, key string) {
+	for {
+		s.mu.Lock()
+		waiting := s.readOnly[key]
+		if len(waiting) == 0 {
+			delete(s.readOnly, key)
+			s.mu.Unlock()
+			return
+		}
+		s.readOnly[key] = waiting[1:]
+		s.mu.Unlock()
+		s.processPriorityCommand(ctx, waiting[0])
+	}
+}
+
+// processPriorityCommand runs a command without waiting for the turn that
+// occupies the per-chat queue.
 func (s *Service) processPriorityCommand(ctx context.Context, message channels.InboundMessage) {
 	external := s.findChannel(message.Channel)
 	if external == nil {
+		removeAttachments(message.Attachments)
 		return
 	}
 	sessionID, err := s.boundSession(message.Channel, message.ChatID)
 	if err != nil {
+		removeAttachments(message.Attachments)
 		_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: err.Error()})
 		return
 	}
 	result, err := s.commands.ExecuteResultContext(ctx, sessionID, message.Content)
+	if err == nil && result.StartText != "" {
+		// /goal with nothing running starts a turn, which belongs in the
+		// queue. Nothing is stored yet; the command runs again there.
+		s.enqueue(ctx, message)
+		return
+	}
+	s.sendCommandResult(ctx, external, message, sessionID, result, err)
+	if len(message.Attachments) > 0 {
+		removeAttachments(message.Attachments)
+		_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: attachmentsIgnored})
+	}
+}
+
+// removeAttachments deletes the temporary files of a message that will not be
+// processed.
+func removeAttachments(attachments []channels.Attachment) {
+	for _, attachment := range attachments {
+		if err := os.Remove(attachment.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("channel: remove unused attachment %q: %v", attachment.Path, err)
+		}
+	}
+}
+
+// sendCommandResult delivers a command's outcome to the chat.
+func (s *Service) sendCommandResult(ctx context.Context, external channels.Channel, message channels.InboundMessage, sessionID uint, result command.Result, err error) {
 	response := result.Response
+	if err == nil && result.SessionTarget != nil {
+		err = s.saveBinding(message.Channel, message.ChatID, result.SessionTarget.ID)
+	}
 	if err != nil {
 		response = err.Error()
 	}
-	_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: response})
+	if response != "" {
+		_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: response})
+	}
+	if err != nil {
+		return
+	}
+	if result.Summary != "" {
+		// Sent on its own: a summary the channel rejects as too long must
+		// not take the outcome with it.
+		if err := external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: result.Summary}); err != nil {
+			log.Printf("channel: send summary to %s/%s: %v", message.Channel, message.ChatID, err)
+			_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: "The summary could not be sent here. Open the session in the web app to read it."})
+		}
+	}
+	for _, replayed := range result.ReplayedMessages {
+		if replayed.Content != "" {
+			_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: formatReplayedMessage(replayed)})
+		}
+		if replayed.Role == "assistant" && replayed.MessageID != 0 {
+			s.sendAttachments(ctx, external, message.ChatID, sessionID, replayed.MessageID)
+		}
+	}
 }
 
 func (s *Service) runStack(ctx context.Context, queue <-chan channels.InboundMessage) {
@@ -329,6 +482,17 @@ func (s *Service) runStack(ctx context.Context, queue <-chan channels.InboundMes
 			return
 		}
 		s.process(ctx, message)
+		if isSessionChangeCommand(message.Content) {
+			s.finishSessionChange(bindingKey(message.Channel, message.ChatID))
+		}
+	}
+}
+
+func (s *Service) finishSessionChange(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sessionChanges[key]--; s.sessionChanges[key] <= 0 {
+		delete(s.sessionChanges, key)
 	}
 }
 
@@ -425,34 +589,7 @@ func (s *Service) process(ctx context.Context, message channels.InboundMessage) 
 				accept = func(tx *gorm.DB, _ *store.ChatRun) error { return storeGoal(tx) }
 			}
 		} else {
-			response := result.Response
-			if executeErr == nil && result.SessionTarget != nil {
-				executeErr = s.saveBinding(message.Channel, message.ChatID, result.SessionTarget.ID)
-			}
-			if executeErr != nil {
-				response = executeErr.Error()
-			}
-			if response != "" {
-				_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: response})
-			}
-			if executeErr == nil && result.Summary != "" {
-				// Sent on its own: a summary the channel rejects as too long must
-				// not take the outcome with it.
-				if err := external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: result.Summary}); err != nil {
-					log.Printf("channel: send summary to %s/%s: %v", message.Channel, message.ChatID, err)
-					_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: "The summary could not be sent here. Open the session in the web app to read it."})
-				}
-			}
-			if executeErr == nil {
-				for _, replayed := range result.ReplayedMessages {
-					if replayed.Content != "" {
-						_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: formatReplayedMessage(replayed)})
-					}
-					if replayed.Role == "assistant" && replayed.MessageID != 0 {
-						s.sendAttachments(ctx, external, message.ChatID, sessionID, replayed.MessageID)
-					}
-				}
-			}
+			s.sendCommandResult(ctx, external, message, sessionID, result, executeErr)
 			return
 		}
 	}
@@ -667,7 +804,10 @@ func (s *Service) clearPending(key string, sessionID uint) {
 	s.mu.Unlock()
 }
 
+// boundSession returns the chat's session, creating one on first contact.
 func (s *Service) boundSession(channelName, chatID string) (uint, error) {
+	s.bindMu.Lock()
+	defer s.bindMu.Unlock()
 	var binding store.ChannelBinding
 	result := s.db.Where("channel = ? AND chat_id = ?", channelName, chatID).Limit(1).Find(&binding)
 	if result.Error != nil {

@@ -29,6 +29,7 @@ interface Props {
   /** Keeps typed text in the box while the run cannot take it; /stop still sends. */
   sendBlocked?: boolean
   files: File[]
+  filesError: string | null
   onFilesChange: (files: File[]) => void
   generationOptions: GenerationOptions
   webSearchAvailable: boolean
@@ -64,7 +65,7 @@ function getStoredSendShortcut(): SendShortcut {
   return sendShortcutChoices.includes(stored as SendShortcut) ? stored as SendShortcut : 'enter'
 }
 
-export default function Composer({ focusKey, draftKey, draftRevision, unsentMessages, onSend, commandHelp, commandHelpLoading, commandHelpFailed, onCommandHelpRequest, onStop, steeringMode, onSteeringModeChange, pendingSteering, onCancelSteering, disabled, files, onFilesChange, generationOptions, webSearchAvailable, onReasoningEffortChange, onWebSearchToggle, toolGroups, activeToolGroups, onToolGroupToggle, plugins = [], pluginDescriptions = {}, activePlugins = [], onPluginToggle, authorizationMode, onAuthorizationModeChange, steeringOnly = false, sendBlocked = false }: Props) {
+export default function Composer({ focusKey, draftKey, draftRevision, unsentMessages, onSend, commandHelp, commandHelpLoading, commandHelpFailed, onCommandHelpRequest, onStop, steeringMode, onSteeringModeChange, pendingSteering, onCancelSteering, disabled, files, filesError, onFilesChange, generationOptions, webSearchAvailable, onReasoningEffortChange, onWebSearchToggle, toolGroups, activeToolGroups, onToolGroupToggle, plugins = [], pluginDescriptions = {}, activePlugins = [], onPluginToggle, authorizationMode, onAuthorizationModeChange, steeringOnly = false, sendBlocked = false }: Props) {
   const { t } = useTranslation()
   const [text, setTextState] = useState(() => composerDrafts.get(draftKey).text)
   const [attachmentPrefix, setAttachmentPrefix] = useState(() => composerDrafts.get(draftKey).attachmentPrefix)
@@ -249,6 +250,7 @@ export default function Composer({ focusKey, draftKey, draftRevision, unsentMess
             </div>
           </div>
         )}
+        {filesError && <div className="composer-files-error" role="alert">{filesError}</div>}
         {files.length > 0 && (
           <div className="composer-files" aria-live="polite">
             {files.map((file, index) => (
@@ -400,7 +402,12 @@ export default function Composer({ focusKey, draftKey, draftRevision, unsentMess
                 </>
               ) : (
                 <>
-                <input ref={fileInputRef} type="file" multiple hidden onChange={event => onFilesChange([...files, ...Array.from(event.target.files ?? [])])} />
+                <input ref={fileInputRef} type="file" multiple hidden onChange={event => {
+                  const selected = Array.from(event.target.files ?? [])
+                  // Reset, so that choosing the same file again fires another change.
+                  event.target.value = ''
+                  onFilesChange([...files, ...selected])
+                }} />
                 <div className="composer-upload-tooltip">
                   <button type="button" onClick={() => fileInputRef.current?.click()} disabled={isCommand} className="composer-upload-btn" aria-label={t('chat.files.uploadLabel')} aria-describedby="upload-file-limits">
                     <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">

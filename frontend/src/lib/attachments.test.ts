@@ -1,5 +1,22 @@
 import { describe, expect, it } from 'vitest'
-import { filesFromClipboard, parseAttachmentPrefix, pendingAttachmentPrefix } from './attachments'
+import { fileLimitViolation, filesFromClipboard, MAX_FILE_BYTES, parseAttachmentPrefix, pendingAttachmentPrefix } from './attachments'
+
+describe('fileLimitViolation', () => {
+  const file = (name: string, size: number) => ({ name, size }) as File
+
+  it('accepts files exactly at the limits', () => {
+    expect(fileLimitViolation(Array.from({ length: 5 }, (_, i) => file(`${i}`, MAX_FILE_BYTES)))).toBeNull()
+  })
+
+  it('names every oversized file', () => {
+    expect(fileLimitViolation([file('a', MAX_FILE_BYTES + 1), file('b', 1), file('c', MAX_FILE_BYTES + 1)]))
+      .toEqual({ kind: 'fileTooLarge', names: ['a', 'c'] })
+  })
+
+  it('reports too many files', () => {
+    expect(fileLimitViolation(Array.from({ length: 6 }, (_, i) => file(`${i}`, 1)))).toEqual({ kind: 'tooManyFiles' })
+  })
+})
 
 describe('attachment prefixes', () => {
   it('round-trips pending file metadata', () => {

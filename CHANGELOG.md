@@ -51,6 +51,7 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 
 ### Changed
 
+- Agent 回复期间也可从已完成的回复创建会话分支，包括最新一条；原会话继续在后台运行。
 - 可被「系统设置」覆盖的环境变量统一改用 `HEPHAESTUS_DEFAULT_` 前缀：`DEEPSEEK_API_KEY`、`LOCAL_MODEL_*`、`ANTHROPIC_*` 与 `CLAUDE_CODE_{MODEL,MODELS,SETTINGS}`。旧名称仍可用，启动时会打印提示。
 - 后台完成通知自动开启的轮次不再限制为连续 3 次，可用 `HEPHAESTUS_MAX_AUTO_RESUMES` 设置上限；连续 3 次失败或被取消时仍会暂停。
 - **自动授权改为持久化**：`/interact auto-approve`、界面中的「全部允许」与 `POST /sessions` 的 `auto_approve` 现保存在 `sessions.auto_approve` 列中，对所有进程生效且重启后仍然有效（此前仅存在于当前进程）。
@@ -74,6 +75,8 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 
 ### Fixed
 
+- 外部 Channel 在 Agent 回复期间会立即响应 `/status`、`/help`、`/ping`、`/list`、`/detail`、`/last`、`/replay` 与 `/goal`，不再等到当前任务结束；等待授权或提问时发送的斜杠命令不再被当作拒绝或答案，但 `/new`、`/clear` 与 `/switch` 仍会拒绝待处理的授权请求。排队消息过多时会直接提示，不再阻塞后续命令。
+- 选择、拖放或粘贴的附件超出大小或数量限制时，输入框内会显示原因，不再静默忽略；移除后可再次选择同一文件。
 - 模型流在返回任何数据前触发空闲超时时自动重试（次数同 `HEPHAESTUS_LLM_MAX_RETRIES`），不再直接使对话或子 Agent 失败。
 - **模型请求遇到临时网络错误即整轮失败**：建立连接或等待响应头期间遇到连接重置、TLS 握手超时等临时传输错误，或可重试的 HTTP 状态码（429、500、503、529）时，现按 `ds4` 的退避重试机制重试，默认重试 2 次（`HEPHAESTUS_LLM_MAX_RETRIES`，设为 `0` 关闭）；已开始输出的流不会重试。
 - 模型流式请求重试时，每次尝试重新计算无数据超时，重试等待不再占用该时间。

@@ -7107,6 +7107,13 @@ details[open] > .reasoning-summary {
     outline: 0
 }
 
+.composer-files-error {
+    padding: 3px 5px 8px;
+    color: var(--dsw-alias-state-error-primary);
+    font-size: 12px;
+    overflow-wrap: anywhere
+}
+
 .composer-files {
     display: grid;
     gap: 4px;

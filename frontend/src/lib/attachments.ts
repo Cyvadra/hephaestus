@@ -30,6 +30,25 @@ export function pendingAttachmentPrefix(files: File[]): string {
 export function formatSize(size: number): string {
   return size >= 1024 * 1024 ? `${(size / (1024 * 1024)).toFixed(1)} MB` : `${(size / 1024).toFixed(1)} KB`
 }
+
+export const MAX_FILES = 5
+export const MAX_FILE_BYTES = 50 * 1024 * 1024
+export const MAX_TOTAL_BYTES = 250 * 1024 * 1024
+
+export type FileLimitViolation =
+  | { kind: 'fileTooLarge'; names: string[] }
+  | { kind: 'tooManyFiles' }
+  | { kind: 'totalTooLarge' }
+
+/** Reports which upload limit a selection breaks, or null when it fits. */
+export function fileLimitViolation(files: File[]): FileLimitViolation | null {
+  const oversized = files.filter(file => file.size > MAX_FILE_BYTES)
+  if (oversized.length > 0) return { kind: 'fileTooLarge', names: oversized.map(file => file.name) }
+  if (files.length > MAX_FILES) return { kind: 'tooManyFiles' }
+  if (files.reduce((total, file) => total + file.size, 0) > MAX_TOTAL_BYTES) return { kind: 'totalTooLarge' }
+  return null
+}
+
 /** Extracts files from a clipboard paste, naming unnamed pasted images. */
 export function filesFromClipboard(items: ArrayLike<{ kind: string; type: string; getAsFile(): File | null }>, now = new Date()): File[] {
   const stamp = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('')

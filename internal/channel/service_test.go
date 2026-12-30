@@ -3,11 +3,17 @@ package channel
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/Cyvadra/hephaestus/internal/command"
+	"github.com/Cyvadra/hephaestus/internal/interaction"
+	"github.com/Cyvadra/hephaestus/internal/project"
+	"github.com/Cyvadra/hephaestus/internal/registry"
+	"github.com/Cyvadra/hephaestus/internal/session"
 	"github.com/Cyvadra/hephaestus/internal/store"
 	"github.com/Cyvadra/hephaestus/pkg/channels"
 	"github.com/glebarez/sqlite"
@@ -117,27 +123,27 @@ func TestIsStopCommand(t *testing.T) {
 }
 
 func TestIsPriorityCommand(t *testing.T) {
-	for _, input := range []string{"/stop", "/steer go on", "/tasks stop 3", "/btw why?", "  /btw   why?"} {
+	for _, input := range []string{"/stop", "/steer go on", "/tasks stop 3", "/btw why?", "  /btw   why?", "/status", "/help", "/list session", "/last 2", "/goal", "/goal clear"} {
 		if !isPriorityCommand(input) {
 			t.Errorf("isPriorityCommand(%q) = false", input)
 		}
 	}
-	for _, input := range []string{"btw", "/btwx why", "/status", ""} {
+	for _, input := range []string{"btw", "/btwx why", "/new", "/switch session 1", "/compact", "/edit again", "/activate plugin x", ""} {
 		if isPriorityCommand(input) {
 			t.Errorf("isPriorityCommand(%q) = true", input)
 		}
 	}
 }
 
-func TestIsSideQuestionCommand(t *testing.T) {
+func TestIsReadOnlyCommand(t *testing.T) {
 	for _, input := range []string{"/btw", "/btw why?", "  /btw   why?"} {
-		if !isSideQuestionCommand(input) {
-			t.Errorf("isSideQuestionCommand(%q) = false", input)
+		if !isReadOnlyCommand(input) {
+			t.Errorf("isReadOnlyCommand(%q) = false", input)
 		}
 	}
 	for _, input := range []string{"btw", "/btwx why", "/stop", ""} {
-		if isSideQuestionCommand(input) {
-			t.Errorf("isSideQuestionCommand(%q) = true", input)
+		if isReadOnlyCommand(input) {
+			t.Errorf("isReadOnlyCommand(%q) = true", input)
 		}
 	}
 }
@@ -294,5 +300,247 @@ func TestCompactSendsSummary(t *testing.T) {
 				t.Fatalf("sent %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func newBusyChat(t *testing.T, commands *command.Service, manager *interaction.Manager) (*Service, *recordingChannel) {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "channel.db")), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := db.AutoMigrate(&store.ChannelBinding{}, &store.ChatRun{}); err != nil {
+		t.Fatal(err)
+	}
+	external := &recordingChannel{name: "test", sent: make(chan string, 32)}
+	service := New(db, nil, nil, nil, nil, commands, nil, manager, external)
+	if err := service.saveBinding("test", "chat", 7); err != nil {
+		t.Fatal(err)
+	}
+	// A queue without a worker stands for a chat whose turn is still running.
+	service.queues[bindingKey("test", "chat")] = make(chan channels.InboundMessage, maxQueuedMessages)
+	return service, external
+}
+
+func receive(t *testing.T, external *recordingChannel) string {
+	t.Helper()
+	select {
+	case got := <-external.sent:
+		return got
+	case <-time.After(3 * time.Second):
+		t.Fatal("nothing was sent")
+		return ""
+	}
+}
+
+type fakeGoals struct {
+	running bool
+	stored  string
+}
+
+func (*fakeGoals) Get(uint) (*store.SessionGoal, error) { return nil, nil }
+func (*fakeGoals) Clear(uint) (bool, error)             { return true, nil }
+func (*fakeGoals) Stop(uint) (bool, error)              { return false, nil }
+func (g *fakeGoals) Set(_ uint, condition string) (string, func(*gorm.DB) error, error) {
+	if !g.running {
+		return "start", func(*gorm.DB) error { return nil }, nil
+	}
+	g.stored = condition
+	return "", nil, nil
+}
+
+func TestCommandsAnswerDuringTurn(t *testing.T) {
+	commands := command.NewService(nil, nil, nil, nil, nil, nil, nil, nil)
+	goals := &fakeGoals{running: true}
+	commands.SetGoals(goals)
+	service, external := newBusyChat(t, commands, nil)
+	queue := service.queues[bindingKey("test", "chat")]
+	send := func(text string) {
+		service.handleInbound(context.Background(), channels.InboundMessage{Channel: "test", ChatID: "chat", Content: text})
+	}
+
+	send("/ping")
+	if got := receive(t, external); got != "pong" {
+		t.Fatalf("/ping = %q", got)
+	}
+	send("/goal clear")
+	if got := receive(t, external); got != "Goal cleared." {
+		t.Fatalf("/goal clear = %q", got)
+	}
+	send("/goal tests pass")
+	if got := receive(t, external); goals.stored != "tests pass" {
+		t.Fatalf("goal = %q, reply = %q", goals.stored, got)
+	}
+	if len(queue) != 0 {
+		t.Fatalf("queued %d commands, want none", len(queue))
+	}
+
+	// With nothing running, a goal starts a turn and so joins the queue.
+	goals.running = false
+	send("/goal tests pass")
+	if len(queue) != 1 || len(external.sent) != 0 {
+		t.Fatalf("queued %d, sent %d; want 1 and 0", len(queue), len(external.sent))
+	}
+}
+
+func TestCommandsDoNotAnswerPendingPrompt(t *testing.T) {
+	for _, kind := range []string{interaction.EventAskPermission, interaction.EventAskQuestions} {
+		t.Run(kind, func(t *testing.T) {
+			manager := interaction.NewManager()
+			service, external := newBusyChat(t, command.NewService(nil, nil, nil, nil, nil, nil, nil, manager), manager)
+			key := bindingKey("test", "chat")
+			service.pending[key] = pendingInteraction{kind: kind, sessionID: 7, requestID: 1}
+			for _, text := range []string{"/ping", "/compact"} {
+				service.handleInbound(context.Background(), channels.InboundMessage{Channel: "test", ChatID: "chat", Content: text})
+			}
+			if got := receive(t, external); got != "pong" {
+				t.Fatalf("/ping = %q", got)
+			}
+			if _, ok := service.pending[key]; !ok {
+				t.Fatal("a command consumed the pending prompt")
+			}
+			if queued := len(service.queues[key]); queued != 1 {
+				t.Fatalf("queued %d messages, want only /compact", queued)
+			}
+		})
+	}
+}
+
+func TestFullQueueRejectsWithoutBlocking(t *testing.T) {
+	service, external := newBusyChat(t, nil, interaction.NewManager())
+	service.db = nil
+	for range maxQueuedMessages + 1 {
+		service.handleInbound(context.Background(), channels.InboundMessage{Channel: "test", ChatID: "chat", Content: "hello"})
+	}
+	if got := receive(t, external); got != queueFullResponse {
+		t.Fatalf("reply = %q", got)
+	}
+}
+
+func inbound(text string, attachments ...channels.Attachment) channels.InboundMessage {
+	return channels.InboundMessage{Channel: "test", ChatID: "chat", Content: text, Attachments: attachments}
+}
+
+func TestSessionChangeDeniesPendingPermission(t *testing.T) {
+	for _, text := range []string{"/new", "/clear", "/switch session 1"} {
+		t.Run(text, func(t *testing.T) {
+			manager := interaction.NewManager()
+			service, external := newBusyChat(t, nil, manager)
+			ctx := interaction.WithReporter(context.Background(), func(event interaction.Event) {
+				service.beginApproval(context.Background(), external, inbound(""), event.Request)
+			})
+			decision := make(chan error, 1)
+			go func() { decision <- manager.RequestPermission(ctx, 7, "delete files", "") }()
+			receive(t, external)
+			service.handleInbound(context.Background(), inbound(text))
+			select {
+			case err := <-decision:
+				if !errors.Is(err, interaction.ErrDenied) {
+					t.Fatalf("decision = %v, want ErrDenied", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("the request is still pending")
+			}
+			if queued := len(service.queues[bindingKey("test", "chat")]); queued != 1 {
+				t.Fatalf("queued %d messages, want the command", queued)
+			}
+		})
+	}
+}
+
+func TestCommandsFollowQueuedSessionChange(t *testing.T) {
+	commands := command.NewService(nil, nil, nil, nil, nil, nil, nil, nil)
+	goals := &fakeGoals{running: true}
+	commands.SetGoals(goals)
+	service, external := newBusyChat(t, commands, interaction.NewManager())
+	key := bindingKey("test", "chat")
+	for _, text := range []string{"/new", "/goal tests pass", "/status"} {
+		service.handleInbound(context.Background(), inbound(text))
+	}
+	if queued := len(service.queues[key]); queued != 3 || goals.stored != "" {
+		t.Fatalf("queued %d, stored goal %q; want 3 and none", queued, goals.stored)
+	}
+	service.finishSessionChange(key)
+	service.handleInbound(context.Background(), inbound("/goal tests pass"))
+	receive(t, external)
+	if goals.stored != "tests pass" {
+		t.Fatalf("stored goal %q after the change finished", goals.stored)
+	}
+}
+
+func TestFirstCommandsShareOneSession(t *testing.T) {
+	service, _ := newBusyChat(t, nil, nil)
+	if err := service.db.AutoMigrate(&store.Session{}, &store.Project{}); err != nil {
+		t.Fatal(err)
+	}
+	projects, err := project.New(service.db, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.projects = projects
+	service.sessions = session.New(service.db)
+	service.registries = registry.NewStore(&registry.Registry{Concierges: map[string]registry.Concierge{"a": {Name: "a"}}})
+	ids := make(chan uint, 4)
+	for range cap(ids) {
+		go func() {
+			id, err := service.boundSession("test", "new chat")
+			if err != nil {
+				t.Error(err)
+			}
+			ids <- id
+		}()
+	}
+	first := <-ids
+	for range cap(ids) - 1 {
+		if id := <-ids; id != first {
+			t.Errorf("session %d, want %d", id, first)
+		}
+	}
+}
+
+func TestUnusedAttachmentsAreRemoved(t *testing.T) {
+	service, external := newBusyChat(t, command.NewService(nil, nil, nil, nil, nil, nil, nil, nil), interaction.NewManager())
+	send := func(text string) string {
+		path := filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		service.handleInbound(context.Background(), inbound(text, channels.Attachment{Path: path}))
+		return path
+	}
+	path := send("/ping")
+	if got := receive(t, external); got != "pong" {
+		t.Fatalf("/ping = %q", got)
+	}
+	if got := receive(t, external); got != attachmentsIgnored {
+		t.Fatalf("notice = %q", got)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("file sent with a command: %v", err)
+	}
+	for range maxQueuedMessages {
+		service.enqueue(context.Background(), inbound("hello"))
+	}
+	path = send("hello")
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("file of a rejected message: %v", err)
+	}
+}
+
+func TestReadOnlyCommandsKeepOrder(t *testing.T) {
+	service, external := newBusyChat(t, command.NewService(nil, nil, nil, nil, nil, nil, nil, nil), nil)
+	for range 10 {
+		service.handleInbound(context.Background(), inbound("/help"))
+		service.handleInbound(context.Background(), inbound("/ping"))
+	}
+	for i := range 20 {
+		if got := receive(t, external); (got == "pong") != (i%2 == 1) {
+			t.Fatalf("reply %d = %q, out of order", i, got)
+		}
 	}
 }
