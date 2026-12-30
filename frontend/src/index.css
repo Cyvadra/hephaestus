@@ -8988,6 +8988,8 @@ body[data-ds-dark-theme] {
 .configuration-sidebar-list { flex: 1; min-height: 0; margin: 0 -7px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: transparent transparent }
 .configuration-sidebar-list:hover { scrollbar-color: var(--scroll-color) transparent }
 .configuration-sidebar-group { margin-bottom: 4px }
+.configuration-sidebar-section { margin: 4px 0 4px; padding: 0 11px; color: var(--dsw-alias-label-tertiary); font-size: 10px; line-height: 18px; font-weight: 600 }
+.configuration-sidebar-group + .configuration-sidebar-section { margin-top: 14px }
 .configuration-group-heading { display: flex; align-items: center; min-height: 30px; padding: 0 3px 0 5px }
 .configuration-group-trailing { flex: none; width: 25px; height: 25px }
 .configuration-group-create { opacity: 0 }
@@ -9239,11 +9241,12 @@ body[data-ds-dark-theme] {
 .configuration-dialog button.danger { color: white; background: var(--dsw-alias-state-error-primary); border-color: var(--dsw-alias-state-error-primary) }
 .configuration-dialog-error { margin-bottom: 10px; color: var(--dsw-alias-state-error-primary); font-size: 11px; line-height: 16px }
 .configuration-overview { box-sizing: border-box; height: 100%; padding: clamp(42px,8vh,92px) 42px; overflow-y: auto; background: linear-gradient(145deg,color-mix(in srgb,var(--dsw-alias-button-primary-fill) 4%,var(--dsw-alias-bg-base)),var(--dsw-alias-bg-base) 42%) }
-.configuration-overview-heading,.configuration-overview-grid { width: min(900px,100%); margin-right: auto; margin-left: auto }
+.configuration-overview-heading,.configuration-overview-section,.configuration-overview-grid { width: min(900px,100%); margin-right: auto; margin-left: auto }
 .configuration-overview-heading span { color: var(--dsw-alias-button-primary-fill); font-size: 11px; font-weight: 600; text-transform: uppercase }
 .configuration-overview-heading h1 { margin: 8px 0 8px; font-size: 30px; line-height: 38px; font-weight: 600 }
 .configuration-overview-heading p { max-width: 580px; margin: 0; color: var(--dsw-alias-label-secondary); font-size: 14px; line-height: 22px }
-.configuration-overview-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 0; margin-top: 48px; border-top: 1px solid var(--dsw-alias-border-l1); border-left: 1px solid var(--dsw-alias-border-l1) }
+.configuration-overview-section { margin-top: 32px; margin-bottom: 0; font-size: 13px; line-height: 20px; font-weight: 600 }
+.configuration-overview-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 0; margin-top: 12px; border-top: 1px solid var(--dsw-alias-border-l1); border-left: 1px solid var(--dsw-alias-border-l1) }
 .configuration-overview-item { display: grid; align-content: start; gap: 8px; min-height: 126px; padding: 16px; border-right: 1px solid var(--dsw-alias-border-l1); border-bottom: 1px solid var(--dsw-alias-border-l1); cursor: pointer }
 .configuration-overview-item.expanded { grid-template-rows: auto auto auto minmax(0,1fr); height: 302px; min-height: 0; box-sizing: border-box; overflow: hidden }
 .configuration-overview-item:focus-visible { z-index: 1; outline: 2px solid color-mix(in srgb,var(--dsw-alias-button-primary-fill) 48%,transparent); outline-offset: -2px }
@@ -9304,7 +9307,7 @@ body[data-ds-dark-theme] {
     .configuration-qa-answer-header { align-items: flex-start; flex-wrap: wrap; padding-top: 7px; padding-bottom: 7px }
     .configuration-markdown-message-actions { margin-left: 0 }
     .configuration-overview { padding: 28px var(--app-page-padding) 36px }
-    .configuration-overview-grid { grid-template-columns: 1fr; margin-top: 28px }
+    .configuration-overview-grid { grid-template-columns: 1fr }
     .configuration-markdown-editor.fullscreen { inset: 0; border-radius: 0 }
 }
 
@@ -9315,7 +9318,7 @@ body[data-ds-dark-theme] {
     .configuration-workspace-header { padding-top: 20px; padding-bottom: 20px }
     .configuration-workspace-scroll { padding-top: 14px }
     .configuration-overview { padding-top: 20px; padding-bottom: 28px }
-    .configuration-overview-grid { margin-top: 20px }
+    .configuration-overview-section { margin-top: 20px }
 }
 @media (prefers-reduced-motion: reduce) {
     .configuration-list-skeleton i,.spin { animation: none }

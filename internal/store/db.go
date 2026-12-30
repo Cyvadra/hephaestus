@@ -33,15 +33,12 @@ func Open(databaseURL string) (*gorm.DB, error) {
 		return nil, fmt.Errorf("store: connect database: %w", err)
 	}
 
-	if err := db.AutoMigrate(
+	if err := db.AutoMigrate(append(registry.Models(),
 		&Project{}, &ChatMessage{}, &MessageAttachment{}, &Compression{}, &SessionGoal{}, &PluginState{}, &ChannelBinding{}, &ToolAudit{}, &ChatRun{}, &SteeringReceipt{}, &ChatRunEvent{}, &SubagentRun{}, &SubagentEvent{}, &ToolEvent{}, &ToolTask{},
 		&WorkflowRun{}, &WorkflowStepRun{}, &JobRun{}, &JobState{},
-		&APIInstance{}, &Lease{},
-		&registry.Identity{}, &registry.Impression{}, &registry.ToolGroup{},
-		&registry.Concierge{}, &registry.Workflow{}, &registry.Job{},
-		&registry.Constant{},
+		&APIInstance{}, &Lease{}, &ClaudeCodeSession{},
 		&registry.TemplateState{},
-	); err != nil {
+	)...); err != nil {
 		return nil, fmt.Errorf("store: automigrate: %w", err)
 	}
 	if err := recreateActiveChatRunIndex(db); err != nil {
@@ -54,11 +51,7 @@ func Open(databaseURL string) (*gorm.DB, error) {
 			return nil, fmt.Errorf("store: drop subagent_runs.depth: %w", err)
 		}
 	}
-	for _, model := range []any{
-		&registry.Identity{}, &registry.Impression{}, &registry.ToolGroup{},
-		&registry.Concierge{}, &registry.Workflow{}, &registry.Job{},
-		&registry.Constant{},
-	} {
+	for _, model := range registry.Models() {
 		if err := db.Model(model).
 			Where("created_at IS NULL OR updated_at IS NULL").
 			Updates(map[string]any{

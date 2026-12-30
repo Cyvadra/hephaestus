@@ -22,6 +22,9 @@ const (
 	KindWorkflow   Kind = "workflows"
 	KindJob        Kind = "jobs"
 	KindConstant   Kind = "constants"
+
+	KindLLMProvider       Kind = "llm-providers"
+	KindClaudeCodeProfile Kind = "claude-code-profiles"
 )
 
 var (
@@ -141,6 +144,12 @@ func (s *Service) List(kind Kind) (any, error) {
 	case KindConstant:
 		var values []Constant
 		return values, s.db.Order("name").Find(&values).Error
+	case KindLLMProvider:
+		var values []LLMProvider
+		return values, s.db.Order("name").Find(&values).Error
+	case KindClaudeCodeProfile:
+		var values []ClaudeCodeProfile
+		return values, s.db.Order("name").Find(&values).Error
 	default:
 		return nil, ErrInvalidKind
 	}
@@ -161,6 +170,7 @@ func (s *Service) Get(kind Kind, name string) (any, error) {
 }
 
 func (s *Service) Create(kind Kind, value any) error {
+	trimNewName(value)
 	return s.write(kind, value, false)
 }
 
@@ -177,6 +187,9 @@ func (s *Service) Delete(kind Kind, name string) error {
 
 	var candidate *Registry
 	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockRegistry(tx); err != nil {
+			return err
+		}
 		result := tx.Where("name = ?", name).Delete(modelForKind(kind))
 		if result.Error != nil {
 			return result.Error
@@ -199,6 +212,11 @@ func (s *Service) write(kind Kind, value any, replace bool) error {
 	if err := normalizeValue(kind, value); err != nil {
 		return err
 	}
+	if check := kindDescriptors[kind].check; check != nil {
+		if err := check(value); err != nil {
+			return err
+		}
+	}
 	name, err := ValueName(kind, value)
 	if err != nil {
 		return err
@@ -208,6 +226,9 @@ func (s *Service) write(kind Kind, value any, replace bool) error {
 
 	var candidate *Registry
 	err = s.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockRegistry(tx); err != nil {
+			return err
+		}
 		model := modelForKind(kind)
 		var count int64
 		if err := tx.Model(model).Where("name = ?", name).Count(&count).Error; err != nil {
@@ -224,6 +245,9 @@ func (s *Service) write(kind Kind, value any, replace bool) error {
 				return err
 			}
 		} else if err := tx.Create(value).Error; err != nil {
+			return err
+		}
+		if err := deactivateSiblings(tx, value); err != nil {
 			return err
 		}
 		candidate, err = s.validatedRegistry(tx)
@@ -265,6 +289,10 @@ type kindDescriptor struct {
 	blank     func() any
 	name      func(any) (string, bool)
 	normalize func(any) error // nil means the kind needs no normalization
+	// check rejects a save that depends on the host's environment or files.
+	// It runs after normalize and, unlike its rules, never applies to loading:
+	// a key or file removed later must not keep the process from starting.
+	check func(any) error
 }
 
 var kindDescriptors = map[Kind]kindDescriptor{
@@ -384,6 +412,42 @@ var kindDescriptors = map[Kind]kindDescriptor{
 			return nil
 		},
 	},
+	KindLLMProvider: {
+		blank: func() any { return &LLMProvider{} },
+		name: func(v any) (string, bool) {
+			typed, ok := v.(*LLMProvider)
+			if !ok {
+				return "", false
+			}
+			return typed.Name, true
+		},
+		normalize: func(v any) error {
+			typed, ok := v.(*LLMProvider)
+			if !ok {
+				return wrongPayload(KindLLMProvider)
+			}
+			return normalizeLLMProvider(typed)
+		},
+		check: func(v any) error { return checkLLMProvider(v.(*LLMProvider)) },
+	},
+	KindClaudeCodeProfile: {
+		blank: func() any { return &ClaudeCodeProfile{} },
+		name: func(v any) (string, bool) {
+			typed, ok := v.(*ClaudeCodeProfile)
+			if !ok {
+				return "", false
+			}
+			return typed.Name, true
+		},
+		normalize: func(v any) error {
+			typed, ok := v.(*ClaudeCodeProfile)
+			if !ok {
+				return wrongPayload(KindClaudeCodeProfile)
+			}
+			return normalizeClaudeCodeProfile(typed)
+		},
+		check: func(v any) error { return checkClaudeCodeProfile(v.(*ClaudeCodeProfile)) },
+	},
 }
 
 func wrongPayload(kind Kind) error {
@@ -425,6 +489,15 @@ func normalizeValue(kind Kind, value any) error {
 		return nil
 	}
 	return desc.normalize(value)
+}
+
+// Models returns a blank record of every configuration kind, for migrations.
+func Models() []any {
+	models := make([]any, 0, len(kindDescriptors))
+	for _, kind := range slices.Sorted(maps.Keys(kindDescriptors)) {
+		models = append(models, modelForKind(kind))
+	}
+	return models
 }
 
 func modelForKind(kind Kind) any {

@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ func openSyncTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
-	if err := db.AutoMigrate(&Identity{}, &Impression{}, &ToolGroup{}, &Concierge{}, &Workflow{}, &Job{}, &Constant{}, &TemplateState{}); err != nil {
+	if err := db.AutoMigrate(append(Models(), &TemplateState{})...); err != nil {
 		t.Fatalf("migrate registry tables: %v", err)
 	}
 	return db
@@ -173,5 +174,37 @@ func TestIntegration_SyncTemplatesRollsBackInvalidRegistry(t *testing.T) {
 	}
 	if recordCount != 0 || stateCount != 0 {
 		t.Fatalf("invalid sync was not fully rolled back: records=%d states=%d", recordCount, stateCount)
+	}
+}
+
+// Two services stand for two API processes sharing a database.
+func TestIntegration_ConcurrentActivationLeavesOneActive(t *testing.T) {
+	db := openSyncTestDB(t)
+	prefix := "activation-test-" + time.Now().UTC().Format("20060102150405.000000000")
+	t.Cleanup(func() { db.Where("name LIKE ?", prefix+"%").Delete(&ClaudeCodeProfile{}) })
+	var services [2]*Service
+	for i := range services {
+		service, err := NewService(db, NewStore(emptyRegistry()), nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		services[i] = service
+	}
+	for round := range 20 {
+		errs := make(chan error, len(services))
+		for i, service := range services {
+			go func() {
+				errs <- service.Create(KindClaudeCodeProfile, &ClaudeCodeProfile{Name: fmt.Sprintf("%s-%d-%d", prefix, round, i), IsDefault: true})
+			}()
+		}
+		for range services {
+			if err := <-errs; err != nil {
+				t.Fatal(err)
+			}
+		}
+		var active int64
+		if err := db.Model(&ClaudeCodeProfile{}).Where("is_default").Count(&active).Error; err != nil || active != 1 {
+			t.Fatalf("round %d: %d default profiles, err = %v", round, active, err)
+		}
 	}
 }

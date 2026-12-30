@@ -480,11 +480,11 @@ else
 		[[ -n "$local_model_url" ]] && break
 		warn "at least one model provider is required"
 	done
-	set_env HEPHAESTUS_DEEPSEEK_API_KEY "$deepseek_key"
+	set_env HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY "$deepseek_key"
 	if [[ -n "${local_model_url:-}" ]]; then
-		set_env HEPHAESTUS_LOCAL_MODEL_URL "$local_model_url"
+		set_env HEPHAESTUS_DEFAULT_LOCAL_MODEL_URL "$local_model_url"
 		ask local_model_key "API key for that endpoint (leave empty if none)"
-		set_env HEPHAESTUS_LOCAL_MODEL_API_KEY "$local_model_key"
+		set_env HEPHAESTUS_DEFAULT_LOCAL_MODEL_API_KEY "$local_model_key"
 	fi
 
 	echo

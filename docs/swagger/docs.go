@@ -267,7 +267,7 @@ const docTemplate = `{
         },
         "/configurations/{kind}": {
             "get": {
-                "description": "Returns all database-backed configuration records. The kind must be identities, impressions, tool-groups, concierges, workflows, jobs, or constants.",
+                "description": "Returns all database-backed configuration records. The kind must be identities, impressions, tool-groups, concierges, workflows, jobs, constants, llm-providers, or claude-code-profiles.",
                 "produces": [
                     "application/json"
                 ],
@@ -2047,7 +2047,9 @@ const docTemplate = `{
                 "concierges",
                 "workflows",
                 "jobs",
-                "constants"
+                "constants",
+                "llm-providers",
+                "claude-code-profiles"
             ],
             "x-enum-varnames": [
                 "KindIdentity",
@@ -2056,7 +2058,9 @@ const docTemplate = `{
                 "KindConcierge",
                 "KindWorkflow",
                 "KindJob",
-                "KindConstant"
+                "KindConstant",
+                "KindLLMProvider",
+                "KindClaudeCodeProfile"
             ]
         },
         "github_com_Cyvadra_hephaestus_internal_registry.Message": {

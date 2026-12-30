@@ -285,6 +285,8 @@ export const CONFIGURATION_KINDS = [
   'concierges',
   'workflows',
   'jobs',
+  'claude-code-profiles',
+  'llm-providers',
   'constants',
 ] as const
 
@@ -497,6 +499,27 @@ export const JOB_TRIGGER_ENV = [
   'ExecutionsToday', 'HasLastStarted', 'LastStartedAt', 'HasLastSucceeded', 'LastSucceededAt', 'LastSucceededDate',
 ] as const
 
+export interface LLMProviderConfiguration {
+  name: string
+  description: string
+  enabled: boolean
+  protocol: 'deepseek' | 'openai' | 'anthropic'
+  base_url: string
+  api_key_env: string
+  workspace: string
+  models: string[]
+  default_model: string
+}
+
+export interface ClaudeCodeProfileConfiguration {
+  name: string
+  description: string
+  settings_path: string
+  default_model: string
+  models: string[]
+  is_default: boolean
+}
+
 export interface ConfigurationByKind {
   identities: IdentityConfiguration
   impressions: ImpressionConfiguration
@@ -505,6 +528,8 @@ export interface ConfigurationByKind {
   workflows: WorkflowConfiguration
   jobs: JobConfiguration
   constants: ConstantConfiguration
+  'llm-providers': LLMProviderConfiguration
+  'claude-code-profiles': ClaudeCodeProfileConfiguration
 }
 
 export type Configuration = ConfigurationByKind[ConfigurationKind]

@@ -119,9 +119,9 @@ func withLastStarted(env registry.TriggerEnv, ago time.Duration) registry.Trigge
 // TestGenerateTriggerLive exercises the real prompt against DeepSeek:
 // HEPHAESTUS_RUN_LIVE_TESTS=1 go test ./internal/transform -run TriggerLive -v
 func TestGenerateTriggerLive(t *testing.T) {
-	key := os.Getenv("HEPHAESTUS_DEEPSEEK_API_KEY")
+	key := os.Getenv("HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY")
 	if os.Getenv("HEPHAESTUS_RUN_LIVE_TESTS") == "" || key == "" {
-		t.Skip("set HEPHAESTUS_RUN_LIVE_TESTS=1 and HEPHAESTUS_DEEPSEEK_API_KEY")
+		t.Skip("set HEPHAESTUS_RUN_LIVE_TESTS=1 and HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY")
 	}
 	client := llm.New(key)
 	cases := []triggerCase{

@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,14 @@ type Config struct {
 	// --settings (for example a profile that selects a provider or model).
 	// Empty leaves the CLI's own settings sources in charge.
 	Settings string
+	// ProfileSettings returns the settings file of a named profile, used in
+	// place of Settings by sessions created with Request.Profile. A session
+	// keeps the file it started with, but its processes no longer start once
+	// this returns an error, as it should for a deleted profile.
+	ProfileSettings func(name string) (string, error)
+	// Sessions persists what each session was created with, so that a session
+	// resumed after a restart keeps it. Nil keeps them in memory only.
+	Sessions SessionStore
 	// ConfigDir is the Claude config directory holding projects/; empty uses
 	// $CLAUDE_CONFIG_DIR or ~/.claude.
 	ConfigDir string
@@ -57,6 +66,24 @@ type Config struct {
 	// AllowedTools pre-approves tool rules (for example "Bash(go test:*)")
 	// that would otherwise be denied because no human can answer a prompt.
 	AllowedTools []string
+}
+
+// SessionRecord is what a session was created with.
+type SessionRecord struct {
+	Profile string
+	// Settings is the settings file in use. Without a profile it only tells
+	// whether Model still fits Config.Settings.
+	Settings string
+	// Model is the explicitly requested model or the profile's default. Empty
+	// follows Config.Model, or the CLI's default when Profile is set.
+	Model string
+}
+
+// SessionStore persists session records.
+type SessionStore interface {
+	// LoadSession reports found=false for a session never saved.
+	LoadSession(id string) (record SessionRecord, found bool, err error)
+	SaveSession(id string, record SessionRecord) error
 }
 
 // Mode is what a session does with a turn.
@@ -80,8 +107,13 @@ type Request struct {
 	// Mode is the session mode. Empty keeps the session's mode, or
 	// ModeExecute for a new session.
 	Mode Mode
-	// Model is the model of a new session; empty uses Config.Model. A
-	// session keeps the model it started with.
+	// Profile names the profile of a new session; empty uses
+	// Config.Settings. A session keeps the profile it started with.
+	Profile string
+	// Model is the model of a new session; empty uses Config.Model, or the
+	// CLI's default when Profile is set. A session keeps the model it
+	// started with, except that one without a profile returns to Config.Model
+	// when Config.Settings changes, since its model may not exist there.
 	Model string
 	// Effort is the thinking effort level. Empty keeps the effort set
 	// earlier in the session; when none was ever set it is EffortLow, or
@@ -114,9 +146,10 @@ type TurnResult struct {
 	CostUSD     float64
 	NumTurns    int
 	IsError     bool
-	// Mode and Effort are what the turn ran with.
-	Mode   Mode
-	Effort types.EffortLevel
+	// Mode, Effort and Profile are what the turn ran with.
+	Mode    Mode
+	Effort  types.EffortLevel
+	Profile string
 	// PermissionsSkipped reports that the session runs with
 	// --dangerously-skip-permissions.
 	PermissionsSkipped bool
@@ -138,7 +171,7 @@ type sessionSettings struct {
 	mode Mode
 	// effort is the explicitly requested effort; empty follows the mode.
 	effort types.EffortLevel
-	model  string
+	SessionRecord
 }
 
 // effectiveEffort is the effort a turn runs with.
@@ -173,6 +206,7 @@ type session struct {
 	perm   types.PermissionMode
 	effort types.EffortLevel // --effort the process was launched with
 	skip   bool              // launched with --dangerously-skip-permissions
+	saved  string            // id last written to Config.Sessions; owned by the running turn
 
 	mu       sync.Mutex // guards the fields below
 	closed   bool       // set by drop; a closed session is never registered
@@ -195,9 +229,10 @@ type Manager struct {
 	mu       sync.Mutex
 	sessions map[string]*session
 	owners   map[string]uint
-	// settings remembers each session's mode, effort and model, so they
-	// outlive the CLI process (idle eviction, Stop, restarts for a flag
-	// change). It is not persisted across a restart of this process.
+	// settings remembers each session's mode, effort, profile and model, so
+	// they outlive the CLI process (idle eviction, Stop, restarts for a flag
+	// change). Only the SessionRecord survives a restart of this process,
+	// through Config.Sessions.
 	settings map[string]sessionSettings
 	// settingsUsed is when each settings entry was last written; the janitor
 	// forgets entries of sessions that are not live after settingsTTL.
@@ -256,7 +291,11 @@ func (m *Manager) Run(ctx context.Context, req Request) (*TurnResult, error) {
 		return nil, errors.New("claudecode: prompt must be non-empty")
 	}
 	req.SessionID = ""
-	s, err := m.open(ctx, req, "", m.resolve(req))
+	set, err := m.resolve(req)
+	if err != nil {
+		return nil, err
+	}
+	s, err := m.open(ctx, req, "", set)
 	if err != nil {
 		return nil, err
 	}
@@ -279,6 +318,7 @@ func (m *Manager) Run(ctx context.Context, req Request) (*TurnResult, error) {
 			m.owners[id] = s.owner
 		}
 		m.mu.Unlock()
+		m.persist(s, id)
 		if onSession != nil {
 			onSession(id)
 		}
@@ -306,7 +346,17 @@ func (m *Manager) Continue(ctx context.Context, req Request) (*TurnResult, error
 	if err != nil {
 		return nil, err
 	}
-	set := m.resolve(req)
+	set, err := m.resolve(req)
+	if err != nil {
+		return nil, err
+	}
+	if set.Profile != "" {
+		// Keep the settings the session's model belongs to, but refuse to go
+		// on once the profile is gone, even while the process is still live.
+		if _, err := m.profileSettings(set.Profile); err != nil {
+			return nil, err
+		}
+	}
 	effort := set.effectiveEffort()
 	skip := set.mode == ModeExecute && req.SkipPermissions
 	if s != nil && (s.skip != skip || s.effort != effort) {
@@ -396,6 +446,10 @@ func (m *Manager) Messages(cwd, sessionID string, limit, offset int) ([]types.Se
 
 // Fork copies a stored session (up to upToMessageID when set) into a new one.
 func (m *Manager) Fork(owner uint, cwd, sessionID, upToMessageID, title string) (string, error) {
+	set, known, err := m.recall(sessionID)
+	if err != nil {
+		return "", err
+	}
 	newID, err := newSessionID()
 	if err != nil {
 		return "", err
@@ -406,10 +460,13 @@ func (m *Manager) Fork(owner uint, cwd, sessionID, upToMessageID, title string) 
 	}
 	m.mu.Lock()
 	m.owners[res.SessionID] = owner
-	if set, ok := m.settings[sessionID]; ok {
+	if known {
 		m.remember(res.SessionID, set)
 	}
 	m.mu.Unlock()
+	if known {
+		m.saveRecord(res.SessionID, set.SessionRecord)
+	}
 	return res.SessionID, nil
 }
 
@@ -469,18 +526,72 @@ func (m *Manager) lookup(req Request) (*session, error) {
 	return s, nil
 }
 
-// resolve merges a request with what its session remembers: an explicit
-// mode or effort wins and becomes the session's; the model is fixed once the
-// session exists.
-func (m *Manager) resolve(req Request) sessionSettings {
+// recall returns what is known about a session, from memory or else from
+// Config.Sessions, which holds only its SessionRecord.
+func (m *Manager) recall(id string) (sessionSettings, bool, error) {
 	m.mu.Lock()
-	set := m.settings[req.SessionID]
+	set, ok := m.settings[id]
 	m.mu.Unlock()
+	if ok || id == "" || m.cfg.Sessions == nil {
+		return set, ok, nil
+	}
+	record, found, err := m.cfg.Sessions.LoadSession(id)
+	if err != nil {
+		// Continuing would silently use another provider or model.
+		return set, false, fmt.Errorf("claudecode: %w", err)
+	}
+	if record.Profile == "" && record.Settings != m.cfg.Settings {
+		// The operator changed the environment's provider. Follow it entirely
+		// rather than pair the old model with the new settings.
+		record.Settings, record.Model = m.cfg.Settings, ""
+	}
+	set.SessionRecord = record
+	return set, found, nil
+}
+
+// persist writes the SessionRecord of s under id, once per id. After a
+// failure the next turn tries again.
+func (m *Manager) persist(s *session, id string) {
+	if s.saved != id && m.saveRecord(id, s.set.SessionRecord) {
+		s.saved = id
+	}
+}
+
+// saveRecord writes a record to Config.Sessions, if there is one, and reports
+// whether it did. A failure is only logged: the session itself is fine.
+func (m *Manager) saveRecord(id string, record SessionRecord) bool {
+	if m.cfg.Sessions == nil {
+		return false
+	}
+	if err := m.cfg.Sessions.SaveSession(id, record); err != nil {
+		log.Printf("claudecode: %v", err)
+		return false
+	}
+	return true
+}
+
+// resolve merges a request with what its session remembers: an explicit
+// mode or effort wins and becomes the session's; the profile and model are
+// fixed once the session exists.
+func (m *Manager) resolve(req Request) (sessionSettings, error) {
+	set, known, err := m.recall(req.SessionID)
+	if err != nil {
+		return set, err
+	}
+	if !known {
+		set.Settings = m.cfg.Settings
+	}
+	if req.SessionID == "" && req.Profile != "" {
+		set.Profile = req.Profile
+		if set.Settings, err = m.profileSettings(req.Profile); err != nil {
+			return set, err
+		}
+	}
 	if req.Mode != "" {
 		set.mode = req.Mode
 	}
 	if set.mode == "" {
-		// KNOWN TRADE-OFF: settings live only in memory. After a server
+		// KNOWN TRADE-OFF: the mode lives only in memory. After a server
 		// restart, or once forgetStaleSettings drops the entry (7 days idle),
 		// a plan-mode session resumed without an explicit mode runs in
 		// execute mode. Accepted for now; fixing it means persisting the
@@ -490,10 +601,22 @@ func (m *Manager) resolve(req Request) sessionSettings {
 	if req.Effort != "" {
 		set.effort = req.Effort
 	}
-	if set.model == "" {
-		set.model = req.Model
+	if set.Model == "" {
+		set.Model = req.Model
 	}
-	return set
+	return set, nil
+}
+
+// profileSettings returns the current settings file of a profile.
+func (m *Manager) profileSettings(name string) (string, error) {
+	if m.cfg.ProfileSettings == nil {
+		return "", fmt.Errorf("claudecode: unknown profile %q", name)
+	}
+	settings, err := m.cfg.ProfileSettings(name)
+	if err != nil {
+		return "", fmt.Errorf("claudecode: profile %q: %w", name, err)
+	}
+	return settings, nil
 }
 
 // open starts a CLI process for a new session, or for resumeID.
@@ -507,10 +630,11 @@ func (m *Manager) open(ctx context.Context, req Request, resumeID string, set se
 		m.mu.Unlock()
 		return nil, ErrTooManySessions
 	}
-	if set.model == "" {
-		set.model = m.cfg.Model
+	// Not stored in set: the environment's model must follow the environment.
+	model := set.Model
+	if model == "" && set.Profile == "" {
+		model = m.cfg.Model
 	}
-	model := set.model
 	effort := set.effectiveEffort()
 	// Plan mode never skips permissions: the plan is captured through the
 	// permission callback.
@@ -534,8 +658,8 @@ func (m *Manager) open(ctx context.Context, req Request, resumeID string, set se
 	if m.cfg.CLIPath != "" {
 		opts.WithCLIPath(m.cfg.CLIPath)
 	}
-	if m.cfg.Settings != "" {
-		opts.WithSettings(m.cfg.Settings)
+	if set.Settings != "" {
+		opts.WithSettings(set.Settings)
 	}
 	env := make(map[string]string, len(m.cfg.Env)+1)
 	for k, v := range m.cfg.Env {
@@ -620,6 +744,7 @@ func (m *Manager) finish(ctx context.Context, s *session, req Request) (*TurnRes
 		}
 		return nil, err
 	}
+	m.persist(s, res.SessionID)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.remember(res.SessionID, s.set)
@@ -672,7 +797,7 @@ func (m *Manager) turn(ctx context.Context, s *session, req Request) (*TurnResul
 		return nil, fmt.Errorf("claudecode: send prompt: %w", err)
 	}
 
-	res := &TurnResult{SessionID: s.id, Mode: s.set.mode, Effort: s.effort, PermissionsSkipped: s.skip}
+	res := &TurnResult{SessionID: s.id, Mode: s.set.mode, Effort: s.effort, Profile: s.set.Profile, PermissionsSkipped: s.skip}
 	var text strings.Builder
 	var final *string
 	for msg := range s.client.ReceiveResponse(turnCtx) {

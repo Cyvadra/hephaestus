@@ -24,6 +24,10 @@ type Registry struct {
 	Workflows   map[string]Workflow
 	Jobs        map[string]Job
 	Constants   map[string]Constant
+
+	// System settings live only in the database and have no template files.
+	LLMProviders       map[string]LLMProvider
+	ClaudeCodeProfiles map[string]ClaudeCodeProfile
 }
 
 type fileKind struct {
@@ -186,15 +190,7 @@ func LoadTemplates(dir string) (*Registry, []Template, error) {
 		return nil, nil, fmt.Errorf("registry: read config dir %q: %w", dir, err)
 	}
 
-	reg := &Registry{
-		Identities:  map[string]Identity{},
-		Impressions: map[string]Impression{},
-		ToolGroups:  map[string]ToolGroup{},
-		Concierges:  map[string]Concierge{},
-		Workflows:   map[string]Workflow{},
-		Jobs:        map[string]Job{},
-		Constants:   map[string]Constant{},
-	}
+	reg := emptyRegistry()
 	templates := make([]Template, 0)
 
 	for _, entry := range entries {

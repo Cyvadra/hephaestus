@@ -39,6 +39,8 @@ Hephaestus 是**单用户**平台：它假定登录者本人可信，并且默�
 - `HEPHAESTUS_PROJECT_ACCESS_OVERRIDE=true` 取消文件工具对 Project 目录与系统临时目录的限制，使其可访问任意路径。
 - `/interact auto-approve` 的自动授权保存在数据库的 Session 上，对所有 API 进程生效，**重启后仍然有效**，直到 `/interact cancel-auto-approve`。
 - `HEPHAESTUS_CLAUDE_CODE_ENABLED=true`（`.env.example` 与默认 Concierge 已启用）允许模型通过 Claude Code CLI 在 Project 目录中编辑文件。`HEPHAESTUS_CLAUDE_CODE_ALLOW_SKIP_PERMISSIONS=true` 时 `execute` 回合跳过 Claude Code 自身的授权；**工作流运行无论该开关如何都会跳过授权**。
+- 「系统设置」中的 Claude Code Profile 可指向服务器上任意 settings JSON，而该文件能定义 hooks 并放行工具，因此能修改 Profile 等同于能以服务进程的账户执行命令。
+- 「系统设置」中的模型服务会把所选密钥发送到所填地址。可选变量限于 `HEPHAESTUS_..._API_KEY`，因此登录密码、JWT 密钥与数据库地址不会经此泄露，但已登录者可以把其他 API Key 发往任意地址。
 - 工作流步骤与子 Agent（`spawn` / `fork`）的权限请求会自动批准，不经人工确认。
 - QQ Channel 中的权限请求 **30 秒内未答复即自动批准**，包括无人值守的自动轮次（目标续跑、后台完成通知等）。这是便利优先于安全的有意取舍；如需限制，请收紧相关 Session 的工具组。
 

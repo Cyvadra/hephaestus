@@ -8,6 +8,9 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 
 ### Added
 
+- 「配置管理」新增「系统设置」分组，保存后无需重启即可生效：
+  - **Claude Code Profile**：可配置多个 settings 文件与模型组合并指定默认项；`claude_code_run` 新增 `profile` 参数，`claude_code_models` 会列出可用 Profile。会话固定使用创建时的 settings 文件与模型，重启后恢复时也不变；未使用 Profile 的会话跟随 `.env`。
+  - **模型服务**：可配置多个模型服务，每种协议（DeepSeek、OpenAI-compatible、Anthropic）启用一个，启用后替代 `.env` 中同协议的设置；进行中的请求不受影响。密钥仍保存在 `.env`，配置中只填写变量名。
 - 后台工具调用：`shell`、`claude_code_run` 与 `claude_code_continue` 支持 `async: true`，立即返回任务 ID，完成后自动把结果送回会话并唤醒空闲会话；新增 `tool_task` 工具用于查看、等待与停止任务。需要输入而暂停的后台命令以 `awaiting_input` 状态通知。用 `/tasks` 或 `GET /sessions/{id}/tool-tasks`、`POST /sessions/{id}/tool-tasks/{taskID}/cancel` 可直接查看与停止任务。其他工具实现 `AsyncCapable` 即可接入。
 - `/goal <条件>`：持续工作直到条件满足。每轮结束后由评估器依据对话判断，未达成则自动继续，最多 5 轮后暂停等待用户消息；输入框上方显示目标状态。
 - 由外部 Channel 消息引发的自动轮次（目标续跑、后台完成通知、未送达的转向指令）现会将回复、文件、提问与权限请求发回原会话；其权限请求与普通轮次一样，30 秒未答复即自动批准。
@@ -43,11 +46,12 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 - 失控输出守卫：流式响应中检测模型退化（重复字符、重复短语或重复整句，且不返回 `finish_reason`），及时中止请求并截去重复片段，避免其被持久化并在下一轮回灌为上下文；被截断的消息以 `incomplete` 状态保留干净前缀，中止原因写入日志。作用于 content、reasoning 与工具调用参数三类通道，阈值由 `HEPHAESTUS_LLM_REPETITION_*` 与 `HEPHAESTUS_LLM_MAX_CHANNEL_BYTES` 配置，详见 README。
 - `HEPHAESTUS_CHATRUN_MAX_EVENT_BYTES`：单次对话运行可持久化的流式载荷上限，超出即取消运行，防止 `chat_run_events` 无限增长。
 - `claude_code_run` / `claude_code_continue` 新增可选 `effort` 参数（`low`/`medium`/`high`/`xhigh`/`max`）：未指定时默认 `low`，`plan` 模式默认 `medium`；显式取值会被 Claude Code 会话记住，后续回合沿用，直到再次指定。续跑时若生效的 effort 与进程启动时不同，会重启 CLI 进程并从磁盘恢复会话。
-- `claude_code_models` 工具与 `HEPHAESTUS_CLAUDE_CODE_MODELS`（逗号分隔）：列出可供 Claude Code 会话选用的模型名与默认模型。配置了列表后，`claude_code_run` 的 `model` 只接受列表内的名称。
+- `claude_code_models` 工具与 `HEPHAESTUS_DEFAULT_CLAUDE_CODE_MODELS`（逗号分隔）：列出可供 Claude Code 会话选用的模型名与默认模型。配置了列表后，`claude_code_run` 的 `model` 只接受列表内的名称。
 - `claude_code_run` / `claude_code_continue` 的结果新增 `mode` 与 `effort`，反映该回合实际使用的取值。
 
 ### Changed
 
+- 可被「系统设置」覆盖的环境变量统一改用 `HEPHAESTUS_DEFAULT_` 前缀：`DEEPSEEK_API_KEY`、`LOCAL_MODEL_*`、`ANTHROPIC_*` 与 `CLAUDE_CODE_{MODEL,MODELS,SETTINGS}`。旧名称仍可用，启动时会打印提示。
 - 后台完成通知自动开启的轮次不再限制为连续 3 次，可用 `HEPHAESTUS_MAX_AUTO_RESUMES` 设置上限；连续 3 次失败或被取消时仍会暂停。
 - **自动授权改为持久化**：`/interact auto-approve`、界面中的「全部允许」与 `POST /sessions` 的 `auto_approve` 现保存在 `sessions.auto_approve` 列中，对所有进程生效且重启后仍然有效（此前仅存在于当前进程）。
 

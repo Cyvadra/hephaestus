@@ -145,8 +145,8 @@ HEPHAESTUS_JWT_SECRET=at-least-32-random-bytes
 HEPHAESTUS_DATABASE_URL=sqlite://./data/hephaestus.db
 
 # Either DeepSeek or a local OpenAI-compatible server
-HEPHAESTUS_DEEPSEEK_API_KEY=your-api-key
-# HEPHAESTUS_LOCAL_MODEL_URL=http://127.0.0.1:11434/v1
+HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY=your-api-key
+# HEPHAESTUS_DEFAULT_LOCAL_MODEL_URL=http://127.0.0.1:11434/v1
 
 # Firecrawl is the default web fetch provider; set to local to use headless Chrome instead
 HEPHAESTUS_FIRECRAWL_API_KEY=your-firecrawl-key
@@ -247,7 +247,7 @@ This is what separates Hephaestus from "stuffing the chat log back into the mode
 
 ### Tools, web, and attachments
 
-Built-in tool groups cover chat history search (`chat_history`), Project management (`project`), file delivery and local image inspection (`send_file` and `view_image` in `basic`), asking the user questions (`ask_questions`), web search and fetch (`web`), shell (`shell`), subagent delegation (`subagent`), and delegating coding tasks to the Claude Code CLI (`claude_code`, see [Claude Code](#claude-code)). New Project directories come with an `AGENTS.md` skeleton for recording that workspace's conventions. `web_search` always queries DeepSeek search when `HEPHAESTUS_DEEPSEEK_API_KEY` is set, otherwise DuckDuckGo and Sogou; it adds one of Brave or Tavily when configured, and SerpAPI or SearXNG on about 40% of searches; `web_fetch` goes through Firecrawl by default and can fall back to a local headless browser.
+Built-in tool groups cover chat history search (`chat_history`), Project management (`project`), file delivery and local image inspection (`send_file` and `view_image` in `basic`), asking the user questions (`ask_questions`), web search and fetch (`web`), shell (`shell`), subagent delegation (`subagent`), and delegating coding tasks to the Claude Code CLI (`claude_code`, see [Claude Code](#claude-code)). New Project directories come with an `AGENTS.md` skeleton for recording that workspace's conventions. `web_search` always queries DeepSeek search when `HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY` is set, otherwise DuckDuckGo and Sogou; it adds one of Brave or Tavily when configured, and SerpAPI or SearXNG on about 40% of searches; `web_fetch` goes through Firecrawl by default and can fall back to a local headless browser.
 
 `view_image` takes only a local `path` and supports JPEG, PNG, GIF (first frame composited at its offset on a transparent logical-size canvas), and static WebP. Animated WebP is explicitly rejected; convert it to PNG, JPEG, or GIF first. It always fits images within 1280×768 for landscape/square or 768×1280 for portrait without upscaling, preserves transparency, and never modifies or delivers the source. Processed images remain in model history until normal compression removes their tool messages; model/provider vision support is required. It is unavailable with a remote shell backend.
 
@@ -289,13 +289,13 @@ The backend reads its configuration from the environment. When a `.env` file exi
 | `HEPHAESTUS_AUTH_PASSWORD` | required | Single-user login password; stored in plaintext in `.env` by design, so restrict file permissions. |
 | `HEPHAESTUS_JWT_SECRET` | required | JWT signing secret of at least 32 bytes; do not reuse the login password. |
 | `HEPHAESTUS_DATABASE_URL` | required | Sessions, history, configuration, and run data; `sqlite://./data/hephaestus.db` works locally. |
-| `HEPHAESTUS_DEEPSEEK_API_KEY` | required unless a local or Anthropic model is set | Enables DeepSeek, DeepSeek web search, and LLM-based web content condensing. |
-| `HEPHAESTUS_LOCAL_MODEL_URL` | none | OpenAI-compatible local model server URL. |
-| `HEPHAESTUS_LOCAL_MODEL_API_KEY` | none | Optional API key for the local model server. |
-| `HEPHAESTUS_ANTHROPIC_URL` | none | Anthropic Messages API server URL without `/v1`, e.g. `https://api.anthropic.com`. |
-| `HEPHAESTUS_ANTHROPIC_API_KEY` | none | API key for the Anthropic backend. |
-| `HEPHAESTUS_ANTHROPIC_WORKSPACE` | none | Optional workspace ID, required for keys not scoped to one workspace. |
-| `HEPHAESTUS_ANTHROPIC_MODELS` | none | Optional comma-separated model names for servers without a models endpoint. |
+| `HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY` | required unless a local or Anthropic model is set | Enables DeepSeek, DeepSeek web search, and LLM-based web content condensing. |
+| `HEPHAESTUS_DEFAULT_LOCAL_MODEL_URL` | none | OpenAI-compatible local model server URL. |
+| `HEPHAESTUS_DEFAULT_LOCAL_MODEL_API_KEY` | none | Optional API key for the local model server. |
+| `HEPHAESTUS_DEFAULT_ANTHROPIC_URL` | none | Anthropic Messages API server URL without `/v1`, e.g. `https://api.anthropic.com`. |
+| `HEPHAESTUS_DEFAULT_ANTHROPIC_API_KEY` | none | API key for the Anthropic backend. |
+| `HEPHAESTUS_DEFAULT_ANTHROPIC_WORKSPACE` | none | Optional workspace ID, required for keys not scoped to one workspace. |
+| `HEPHAESTUS_DEFAULT_ANTHROPIC_MODELS` | none | Optional comma-separated model names for servers without a models endpoint. |
 | `HEPHAESTUS_CONFIG_DIR` | `./config` | Default registry template directory. |
 | `HEPHAESTUS_LISTEN_ADDR` | `127.0.0.1:9016` | API listen address. |
 | `HEPHAESTUS_COOKIE_SECURE` | `false` | Set to `true` when a reverse proxy terminates HTTPS so the session cookie gets `Secure`. |
@@ -317,7 +317,7 @@ The backend reads its configuration from the environment. When a `.env` file exi
 | `HEPHAESTUS_INSTANCE_SLOT` | none | Fixed name for the process supervisor slot (set by `ecosystem.config.cjs`). A process restarted in the same slot replaces its crashed predecessor's registration, so that predecessor's runs are marked interrupted at once. |
 | `HEPHAESTUS_HANDOFF_SOCKET` | `run/api-handoff.sock` | Unix socket through which the running API process hands its listening socket to the process replacing it, so a deploy drops no queued connection. Empty disables the handoff. |
 | `HEPHAESTUS_WECOM_WEBHOOK_URL` | none | WeCom webhook that receives warning and error notifications. |
-| `HEPHAESTUS_WEB_FETCH_PROVIDER` | `firecrawl` | Web fetch implementation: `firecrawl`, `local` or `deepseek`. DeepSeek is also the last fallback whenever `HEPHAESTUS_DEEPSEEK_API_KEY` is set. |
+| `HEPHAESTUS_WEB_FETCH_PROVIDER` | `firecrawl` | Web fetch implementation: `firecrawl`, `local` or `deepseek`. DeepSeek is also the last fallback whenever `HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY` is set. |
 | `HEPHAESTUS_FIRECRAWL_API_KEY` | required with Firecrawl | Firecrawl API key. |
 | `HEPHAESTUS_WEB_FETCH_CHROME_PATH` | auto-detected | Chrome or Chromium path for local fetching. |
 | `HEPHAESTUS_WEB_FETCH_MAX_CHARS` | `16000` | Cap on captured page text before it is summarized or truncated. |
@@ -364,6 +364,17 @@ Three checks run in increasing order of cost on the content, the reasoning, and 
 
 The last one is a backstop: every streaming delta writes a `chat_run_events` row, so even an output source that bypasses the guards above cannot grow without bound. Normally the LLM guard fires first.
 
+### System settings (no restart)
+
+Most variables are read once at startup, so changing them needs a restart. Two groups can also be managed under **Configuration → System settings**, stored in the database and applied as soon as they are saved:
+
+- **LLM providers** replace the `.env` backend of the same protocol (`deepseek`, `openai` for `HEPHAESTUS_DEFAULT_LOCAL_MODEL_*`, or `anthropic`) while enabled. One provider per protocol can be enabled; enabling another switches to it, and disabling it returns to `.env`. A saved change takes over once the models of the new backends have been listed, or after at most 10 seconds per backend; until then requests use the previous ones, and requests under way finish there. A `deepseek` base URL must not end in `/v1`, and its server must support the `/beta` route; if that server does not offer `deepseek-flash`, set the provider's default model, which serves internal calls (compression, summaries, job triggers) and identities without a `preferred_model`. An `anthropic` base URL must not end in `/v1` either. A record holds the *name* of the variable containing its key, which must match `HEPHAESTUS_..._API_KEY` and be set in `.env`; adding or changing a key still needs a restart. DeepSeek web search and web fetch keep using `HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY`.
+- **Claude Code profiles** pair a settings file with a default model and a model list. New sessions use the profile named in the `profile` argument of `claude_code_run`, else the default profile, else the variables below. A session keeps the settings file and model it was created with, including across restarts, so editing a profile affects new sessions only; once a profile is deleted, its sessions cannot continue. Sessions without a profile follow the variables below: when the settings file there changes, they also switch to the model configured there.
+
+Variables these settings can override start with `HEPHAESTUS_DEFAULT_`; editing one has no effect while a record overrides it. No other variable is affected by System settings.
+
+At least one model backend must still be configured in `.env` for the process to start.
+
 ### Claude Code
 
 The `claude_code` Tool Group (`claude_code_run`, `claude_code_continue`, `claude_code_fork`, `claude_code_sessions`, `claude_code_session_get`, `claude_code_stop`, `claude_code_models`) delegates coding tasks to the Claude Code CLI. Every call names an absolute directory, checked against the same boundaries as file tools.
@@ -373,16 +384,16 @@ The `claude_code` Tool Group (`claude_code_run`, `claude_code_continue`, `claude
 | `HEPHAESTUS_CLAUDE_CODE_ENABLED` | `false` | Enable the tools (`.env.example` sets `true`). |
 | `HEPHAESTUS_CLAUDE_CODE_ALLOW_SKIP_PERMISSIONS` | `false` | High-risk: run `execute` turns with `bypassPermissions`. When `false`, `execute` uses `acceptEdits`. Workflow runs always skip permissions. |
 | `HEPHAESTUS_CLAUDE_CODE_CLI_PATH` | found on `PATH` | Claude Code CLI path. |
-| `HEPHAESTUS_CLAUDE_CODE_MODEL` | none | Default model; must be in `HEPHAESTUS_CLAUDE_CODE_MODELS` when that is set. |
-| `HEPHAESTUS_CLAUDE_CODE_MODELS` | none | Comma-separated models the LLM may choose; any other name is rejected. Empty allows any name. |
-| `HEPHAESTUS_CLAUDE_CODE_SETTINGS` | none | Settings JSON passed to the CLI as `--settings`; supports `~/`. |
+| `HEPHAESTUS_DEFAULT_CLAUDE_CODE_MODEL` | none | Default model; must be in `HEPHAESTUS_DEFAULT_CLAUDE_CODE_MODELS` when that is set. |
+| `HEPHAESTUS_DEFAULT_CLAUDE_CODE_MODELS` | none | Comma-separated models the LLM may choose; any other name is rejected. Empty allows any name. |
+| `HEPHAESTUS_DEFAULT_CLAUDE_CODE_SETTINGS` | none | Settings JSON passed to the CLI as `--settings`; supports `~/`. |
 | `HEPHAESTUS_CLAUDE_CODE_IDLE_TIMEOUT_SECONDS` | `900` | Idle Claude Code sessions are evicted after this long. |
 | `HEPHAESTUS_CLAUDE_CODE_MAX_SESSIONS` | `8` | Maximum live Claude Code sessions. |
 | `HEPHAESTUS_CLAUDE_CODE_MAX_TURN_TIMEOUT_SECONDS` | `1800` | Timeout for a foreground turn. Background (`async`) turns may run for 12 hours, or for this long if it is higher. |
 
 ### Deprecated variables
 
-`HEPHAESTUS_UPLOAD_OCR_IMAGE_MAX_BYTES`, `HEPHAESTUS_BAIDU_OCR_API_KEY`, and `HEPHAESTUS_BAIDU_OCR_SECRET_KEY` are deprecated and ignored. `HEPHAESTUS_POSTGRES_DSN` is a deprecated alias of `HEPHAESTUS_DATABASE_URL`; it still works but prints a notice at startup.
+`HEPHAESTUS_UPLOAD_OCR_IMAGE_MAX_BYTES`, `HEPHAESTUS_BAIDU_OCR_API_KEY`, and `HEPHAESTUS_BAIDU_OCR_SECRET_KEY` are deprecated and ignored. `HEPHAESTUS_POSTGRES_DSN` is a deprecated alias of `HEPHAESTUS_DATABASE_URL`; it still works but prints a notice at startup. So do the former names of the `HEPHAESTUS_DEFAULT_*` variables, without `DEFAULT_`.
 
 ## Subagents
 

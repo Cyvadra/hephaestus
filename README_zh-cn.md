@@ -132,8 +132,8 @@ HEPHAESTUS_JWT_SECRET=at-least-32-random-bytes
 HEPHAESTUS_DATABASE_URL=sqlite://./data/hephaestus.db
 
 # 二选一：DeepSeek 或本地 OpenAI-compatible 服务
-HEPHAESTUS_DEEPSEEK_API_KEY=your-api-key
-# HEPHAESTUS_LOCAL_MODEL_URL=http://127.0.0.1:11434/v1
+HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY=your-api-key
+# HEPHAESTUS_DEFAULT_LOCAL_MODEL_URL=http://127.0.0.1:11434/v1
 
 # 网页抓取默认使用 Firecrawl；设为 local 则改用本地无头 Chrome
 HEPHAESTUS_FIRECRAWL_API_KEY=your-firecrawl-key
@@ -234,7 +234,7 @@ http://127.0.0.1:5173
 
 ### 工具、网页与附件
 
-内置工具组覆盖聊天历史检索（`chat_history`）、Project 管理（`project`）、文件交付与本地图像查看（`basic` 中的 `send_file` 和 `view_image`）、向用户提问（`ask_questions`）、网页搜索与获取（`web`）、Shell（`shell`）、子 Agent 委派（`subagent`），以及把编程任务委派给 Claude Code CLI（`claude_code`，见 [Claude Code](#claude-code)）。新建的 Project 目录会附带一份 `AGENTS.md` 骨架，用于记录该工作区的约定。`web_search` 在设置了 `HEPHAESTUS_DEEPSEEK_API_KEY` 时固定查询 DeepSeek 搜索，否则查询 DuckDuckGo 与 Sogou；配置后会再加入 Brave 或 Tavily 之一，并在约 40% 的搜索中加入 SerpAPI 或 SearXNG；`web_fetch` 默认经由 Firecrawl，并可回退到本地无头浏览器。
+内置工具组覆盖聊天历史检索（`chat_history`）、Project 管理（`project`）、文件交付与本地图像查看（`basic` 中的 `send_file` 和 `view_image`）、向用户提问（`ask_questions`）、网页搜索与获取（`web`）、Shell（`shell`）、子 Agent 委派（`subagent`），以及把编程任务委派给 Claude Code CLI（`claude_code`，见 [Claude Code](#claude-code)）。新建的 Project 目录会附带一份 `AGENTS.md` 骨架，用于记录该工作区的约定。`web_search` 在设置了 `HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY` 时固定查询 DeepSeek 搜索，否则查询 DuckDuckGo 与 Sogou；配置后会再加入 Brave 或 Tavily 之一，并在约 40% 的搜索中加入 SerpAPI 或 SearXNG；`web_fetch` 默认经由 Firecrawl，并可回退到本地无头浏览器。
 
 `view_image` 仅接受本地 `path`，支持 JPEG、PNG、GIF（将首帧按原始偏移绘制到透明的逻辑尺寸画布上）和静态 WebP。动画 WebP 会被明确拒绝；请先转换为 PNG、JPEG 或 GIF。图像会在不放大的前提下缩放至横向/正方形 1280×768 或纵向 768×1280 范围内，保留透明度，不修改或交付源文件。处理后的图像会保留在模型历史中，直到常规压缩移除相应工具消息；需要模型及提供商支持视觉输入。远程 Shell 后端不可使用此工具。
 
@@ -276,13 +276,13 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 | `HEPHAESTUS_AUTH_PASSWORD` | 必需 | 单用户登录密码；按设计以明文保存在 `.env`，请限制文件权限。 |
 | `HEPHAESTUS_JWT_SECRET` | 必需 | 至少 32 字节的 JWT 签名密钥；不要复用登录密码。 |
 | `HEPHAESTUS_DATABASE_URL` | 必需 | 会话、历史、配置和运行数据；本地可用 `sqlite://./data/hephaestus.db`。 |
-| `HEPHAESTUS_DEEPSEEK_API_KEY` | 未配置本地模型或 Anthropic 时必需 | 启用 DeepSeek、DeepSeek 网页搜索与基于 LLM 的网页内容压缩。 |
-| `HEPHAESTUS_LOCAL_MODEL_URL` | 无 | OpenAI-compatible 本地模型服务地址。 |
-| `HEPHAESTUS_LOCAL_MODEL_API_KEY` | 无 | 本地模型服务的可选 API Key。 |
-| `HEPHAESTUS_ANTHROPIC_URL` | 无 | Anthropic Messages API 服务地址（不含 `/v1`），如 `https://api.anthropic.com`。 |
-| `HEPHAESTUS_ANTHROPIC_API_KEY` | 无 | Anthropic 后端的 API Key。 |
-| `HEPHAESTUS_ANTHROPIC_WORKSPACE` | 无 | 可选 workspace ID，未限定单一 workspace 的 Key 需要设置。 |
-| `HEPHAESTUS_ANTHROPIC_MODELS` | 无 | 可选，逗号分隔的模型名，用于不提供 models 接口的服务。 |
+| `HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY` | 未配置本地模型或 Anthropic 时必需 | 启用 DeepSeek、DeepSeek 网页搜索与基于 LLM 的网页内容压缩。 |
+| `HEPHAESTUS_DEFAULT_LOCAL_MODEL_URL` | 无 | OpenAI-compatible 本地模型服务地址。 |
+| `HEPHAESTUS_DEFAULT_LOCAL_MODEL_API_KEY` | 无 | 本地模型服务的可选 API Key。 |
+| `HEPHAESTUS_DEFAULT_ANTHROPIC_URL` | 无 | Anthropic Messages API 服务地址（不含 `/v1`），如 `https://api.anthropic.com`。 |
+| `HEPHAESTUS_DEFAULT_ANTHROPIC_API_KEY` | 无 | Anthropic 后端的 API Key。 |
+| `HEPHAESTUS_DEFAULT_ANTHROPIC_WORKSPACE` | 无 | 可选 workspace ID，未限定单一 workspace 的 Key 需要设置。 |
+| `HEPHAESTUS_DEFAULT_ANTHROPIC_MODELS` | 无 | 可选，逗号分隔的模型名，用于不提供 models 接口的服务。 |
 | `HEPHAESTUS_CONFIG_DIR` | `./config` | 默认 Registry 模板目录。 |
 | `HEPHAESTUS_LISTEN_ADDR` | `127.0.0.1:9016` | API 监听地址。 |
 | `HEPHAESTUS_COOKIE_SECURE` | `false` | 由反向代理终止 HTTPS 时设为 `true`，会话 Cookie 才会带上 `Secure`。 |
@@ -304,7 +304,7 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 | `HEPHAESTUS_INSTANCE_SLOT` | 无 | 进程管理器槽位的固定名称（由 `ecosystem.config.cjs` 设置）。在同一槽位重启的进程会替换崩溃前任的注册，使前任的运行立即被标记为已中断。 |
 | `HEPHAESTUS_HANDOFF_SOCKET` | `run/api-handoff.sock` | 运行中的 API 进程通过该 Unix 套接字把监听套接字移交给接替它的进程，使部署不丢弃任何排队中的连接。留空则禁用移交。 |
 | `HEPHAESTUS_WECOM_WEBHOOK_URL` | 无 | 接收警告和错误通知的企业微信 Webhook。 |
-| `HEPHAESTUS_WEB_FETCH_PROVIDER` | `firecrawl` | 网页抓取实现：`firecrawl`、`local` 或 `deepseek`。设置了 `HEPHAESTUS_DEEPSEEK_API_KEY` 时，DeepSeek 也会作为最后的备用。 |
+| `HEPHAESTUS_WEB_FETCH_PROVIDER` | `firecrawl` | 网页抓取实现：`firecrawl`、`local` 或 `deepseek`。设置了 `HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY` 时，DeepSeek 也会作为最后的备用。 |
 | `HEPHAESTUS_FIRECRAWL_API_KEY` | 使用 Firecrawl 时必需 | Firecrawl API Key。 |
 | `HEPHAESTUS_WEB_FETCH_CHROME_PATH` | 自动检测 | 本地抓取使用的 Chrome 或 Chromium 路径。 |
 | `HEPHAESTUS_WEB_FETCH_MAX_CHARS` | `16000` | 页面捕获文本上限，之后会摘要或截断。 |
@@ -359,6 +359,17 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 最后一项是兜底：每个流式增量都会写入一行 `chat_run_events`，因此即使有绕过上述守卫的
 输出源，也不会无限增长。正常情况下 LLM 守卫会先触发。
 
+### 系统设置（无需重启）
+
+大多数变量只在启动时读取一次，修改后需要重启。以下两类也可在 **配置管理 → 系统设置** 中管理，保存在数据库中，保存后立即生效：
+
+- **模型服务**：启用后替代 `.env` 中同一协议的设置（`deepseek`、对应 `HEPHAESTUS_DEFAULT_LOCAL_MODEL_*` 的 `openai`，或 `anthropic`）。每种协议只能启用一个；启用另一个即完成切换，停用则恢复使用 `.env`。保存后先获取新服务的模型列表（每个服务最多等待 10 秒）再切换，此前的请求仍使用原服务，进行中的请求也在原服务上完成。`deepseek` 的地址不能以 `/v1` 结尾，且服务须支持 `/beta` 路径；若该服务不提供 `deepseek-flash`，须填写默认模型，用于内部调用（压缩、总结、Job 触发器生成）及未设置 `preferred_model` 的身份。`anthropic` 的地址同样不能以 `/v1` 结尾。记录中只保存密钥所在的**变量名**，须形如 `HEPHAESTUS_..._API_KEY` 并已在 `.env` 中设置；新增或更换密钥仍需重启。DeepSeek 网页搜索与抓取始终使用 `HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY`。
+- **Claude Code Profile**：由 settings 文件、默认模型与模型列表组成。新会话依次采用 `claude_code_run` 的 `profile` 参数、默认 Profile、下文的环境变量。会话始终使用创建时的 settings 文件与模型，重启后也不变，因此修改 Profile 只影响新会话；Profile 删除后，其会话无法继续。未使用 Profile 的会话跟随下文的环境变量：其中的 settings 文件变更后，会话也改用环境变量中的模型。
+
+可被上述设置覆盖的变量统一以 `HEPHAESTUS_DEFAULT_` 开头；有记录覆盖时，修改这些变量不会生效。其他变量不受系统设置影响。
+
+`.env` 中仍须至少配置一个模型后端，进程才能启动。
+
 ### Claude Code
 
 `claude_code` 工具组（`claude_code_run`、`claude_code_continue`、`claude_code_fork`、`claude_code_sessions`、`claude_code_session_get`、`claude_code_stop`、`claude_code_models`）把编程任务委派给 Claude Code CLI。每次调用都要指定一个绝对目录，并按文件工具相同的边界校验。
@@ -368,16 +379,16 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 | `HEPHAESTUS_CLAUDE_CODE_ENABLED` | `false` | 启用这些工具（`.env.example` 中为 `true`）。 |
 | `HEPHAESTUS_CLAUDE_CODE_ALLOW_SKIP_PERMISSIONS` | `false` | 高风险：`execute` 回合以 `bypassPermissions` 运行；为 `false` 时使用 `acceptEdits`。工作流运行总是跳过授权。 |
 | `HEPHAESTUS_CLAUDE_CODE_CLI_PATH` | 从 `PATH` 查找 | Claude Code CLI 路径。 |
-| `HEPHAESTUS_CLAUDE_CODE_MODEL` | 无 | 默认模型；设置了 `HEPHAESTUS_CLAUDE_CODE_MODELS` 时必须在其中。 |
-| `HEPHAESTUS_CLAUDE_CODE_MODELS` | 无 | 逗号分隔、可供 LLM 选择的模型，其他名称会被拒绝；留空则不限制。 |
-| `HEPHAESTUS_CLAUDE_CODE_SETTINGS` | 无 | 以 `--settings` 传给 CLI 的配置 JSON，支持 `~/`。 |
+| `HEPHAESTUS_DEFAULT_CLAUDE_CODE_MODEL` | 无 | 默认模型；设置了 `HEPHAESTUS_DEFAULT_CLAUDE_CODE_MODELS` 时必须在其中。 |
+| `HEPHAESTUS_DEFAULT_CLAUDE_CODE_MODELS` | 无 | 逗号分隔、可供 LLM 选择的模型，其他名称会被拒绝；留空则不限制。 |
+| `HEPHAESTUS_DEFAULT_CLAUDE_CODE_SETTINGS` | 无 | 以 `--settings` 传给 CLI 的配置 JSON，支持 `~/`。 |
 | `HEPHAESTUS_CLAUDE_CODE_IDLE_TIMEOUT_SECONDS` | `900` | 空闲 Claude Code 会话的回收时间。 |
 | `HEPHAESTUS_CLAUDE_CODE_MAX_SESSIONS` | `8` | 同时存活的 Claude Code 会话上限。 |
 | `HEPHAESTUS_CLAUDE_CODE_MAX_TURN_TIMEOUT_SECONDS` | `1800` | 前台单回合超时。后台（`async`）回合最长可运行 12 小时；若此值更大，则以此值为准。 |
 
 ### 已废弃变量
 
-`HEPHAESTUS_UPLOAD_OCR_IMAGE_MAX_BYTES`、`HEPHAESTUS_BAIDU_OCR_API_KEY` 与 `HEPHAESTUS_BAIDU_OCR_SECRET_KEY` 已废弃并会被忽略。`HEPHAESTUS_POSTGRES_DSN` 是 `HEPHAESTUS_DATABASE_URL` 的废弃别名，仍可用但启动时会打印提示。
+`HEPHAESTUS_UPLOAD_OCR_IMAGE_MAX_BYTES`、`HEPHAESTUS_BAIDU_OCR_API_KEY` 与 `HEPHAESTUS_BAIDU_OCR_SECRET_KEY` 已废弃并会被忽略。`HEPHAESTUS_POSTGRES_DSN` 是 `HEPHAESTUS_DATABASE_URL` 的废弃别名，仍可用但启动时会打印提示；`HEPHAESTUS_DEFAULT_*` 变量不带 `DEFAULT_` 的旧名称同样如此。
 
 ## Subagent
 

@@ -16,6 +16,8 @@ describe('routes', () => {
       kind: 'identities',
       name: 'name with/slash',
     })
+    expect(parseRoute(routes.configurationNew('llm-providers'))).toEqual({ type: 'configuration-new', kind: 'llm-providers' })
+    expect(parseRoute(routes.configurationEdit('claude-code-profiles', 'work'))).toEqual({ type: 'configuration-edit', kind: 'claude-code-profiles', name: 'work' })
     expect(parseRoute('/configurations/constants')).toEqual({ type: 'configuration-constants' })
   })
 

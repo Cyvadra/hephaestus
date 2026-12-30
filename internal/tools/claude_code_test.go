@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Cyvadra/hephaestus/internal/registry"
 	"github.com/Cyvadra/hephaestus/internal/toolkit"
 	claudecode "github.com/Cyvadra/hephaestus/pkg/claude-code"
 
@@ -389,5 +390,43 @@ func TestClaudeCodeAsyncTurnLimit(t *testing.T) {
 		if foreground.MaxTurnTime != 0 || background.MaxTurnTime != tc.want {
 			t.Errorf("configured %s: foreground %s, background %s, want 0 and %s", tc.configured, foreground.MaxTurnTime, background.MaxTurnTime, tc.want)
 		}
+	}
+}
+
+func TestClaudeCodeProfileSelection(t *testing.T) {
+	dir := t.TempDir()
+	svc := &fakeClaudeCode{}
+	profiles := []registry.ClaudeCodeProfile{
+		{Name: "home", DefaultModel: "h1", Models: []string{"h1", "h2"}},
+		{Name: "work", DefaultModel: "w1", Models: []string{"w1"}, IsDefault: true},
+	}
+	cfg := ClaudeCodeConfig{
+		Access:   FileAccessConfig{SharedRoots: []string{dir}},
+		Models:   []string{"env"},
+		Profiles: func() []registry.ClaudeCodeProfile { return profiles },
+	}
+	run := claudeCodeToolByName(t, svc, cfg, "claude_code_run")
+	for _, test := range []struct{ profile, model, wantProfile, wantModel, wantErr string }{
+		{"", "", "work", "w1", ""},
+		{"home", "", "home", "h1", ""},
+		{"home", "h2", "home", "h2", ""},
+		{"home", "w1", "", "", "unknown model"},
+		{"", "env", "", "", "unknown model"},
+		{"nope", "", "", "", "unknown profile"},
+	} {
+		svc.runReq = claudecode.Request{}
+		res := run.Execute(context.Background(), map[string]any{"path": dir, "prompt": "x", "profile": test.profile, "model": test.model})
+		if res.IsError != (test.wantErr != "") || !strings.Contains(res.ForLLM, test.wantErr) || svc.runReq.Profile != test.wantProfile || svc.runReq.Model != test.wantModel {
+			t.Errorf("%+v: %s, request %+v", test, res.ForLLM, svc.runReq)
+		}
+	}
+	list := claudeCodeToolByName(t, svc, cfg, "claude_code_models").Execute(context.Background(), nil)
+	if !strings.Contains(list.ForLLM, `"default_profile":"work"`) || !strings.Contains(list.ForLLM, `"name":"home"`) {
+		t.Fatalf("models = %s", list.ForLLM)
+	}
+	// Edits apply without rebuilding the tools.
+	profiles = nil
+	if res := run.Execute(context.Background(), map[string]any{"path": dir, "prompt": "x"}); res.IsError || svc.runReq.Profile != "" {
+		t.Fatalf("without profiles: %s, request %+v", res.ForLLM, svc.runReq)
 	}
 }

@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/Cyvadra/hephaestus/internal/registry"
 	"github.com/Cyvadra/hephaestus/internal/toolkit"
 	claudecode "github.com/Cyvadra/hephaestus/pkg/claude-code"
 
@@ -49,6 +51,10 @@ type ClaudeCodeConfig struct {
 	// DefaultModel is the model used when a run names none; empty means the
 	// CLI's own default.
 	DefaultModel string
+	// Profiles returns the current profiles in name order. A selected profile
+	// supplies its own models, replacing Models and DefaultModel. Nil means
+	// none.
+	Profiles func() []registry.ClaudeCodeProfile
 	// MaxTurnTime is the service's per-turn limit. Background turns get at
 	// least this long.
 	MaxTurnTime time.Duration
@@ -193,19 +199,37 @@ func (t *claudeCodeTool) turnArgs(ctx context.Context, args map[string]any, cwd 
 	return req, nil
 }
 
-// model validates the optional model argument against the configured list.
-func (t *claudeCodeTool) model(args map[string]any) (string, error) {
-	name, _ := args["model"].(string)
-	name = strings.TrimSpace(name)
-	if name == "" || len(t.config.Models) == 0 {
-		return name, nil
+func (t *claudeCodeTool) profiles() []registry.ClaudeCodeProfile {
+	if t.config.Profiles == nil {
+		return nil
 	}
-	for _, known := range t.config.Models {
-		if name == known {
-			return name, nil
+	return t.config.Profiles()
+}
+
+// profileAndModel resolves the optional profile and model arguments of a new
+// session. An omitted profile is the default one, or "" for the operator's
+// environment settings when no profile is the default.
+func (t *claudeCodeTool) profileAndModel(args map[string]any) (profile, model string, err error) {
+	wanted, _ := args["profile"].(string)
+	wanted = strings.TrimSpace(wanted)
+	models, defaultModel := t.config.Models, ""
+	for _, p := range t.profiles() {
+		if p.Name == wanted || (wanted == "" && p.IsDefault) {
+			profile, models, defaultModel = p.Name, p.Models, p.DefaultModel
+			break
 		}
 	}
-	return "", fmt.Errorf("unknown model %q; call claude_code_models for the available names", name)
+	if profile != wanted && wanted != "" {
+		return "", "", fmt.Errorf("unknown profile %q; call claude_code_models for the available names", wanted)
+	}
+	model, _ = args["model"].(string)
+	if model = strings.TrimSpace(model); model == "" {
+		return profile, defaultModel, nil
+	}
+	if len(models) > 0 && !slices.Contains(models, model) {
+		return "", "", fmt.Errorf("unknown model %q; call claude_code_models for the available names", model)
+	}
+	return profile, model, nil
 }
 
 // claudeCodeMessageText renders a transcript message as plain text: text
@@ -286,6 +310,7 @@ type claudeCodeTurnJSON struct {
 	IsError            bool     `json:"is_error,omitempty"`
 	Mode               string   `json:"mode,omitempty"`
 	Effort             string   `json:"effort,omitempty"`
+	Profile            string   `json:"profile,omitempty"`
 	PermissionsSkipped bool     `json:"permissions_skipped,omitempty"`
 	DeniedTools        []string `json:"denied_tools,omitempty"`
 	Next               string   `json:"next,omitempty"`
@@ -313,6 +338,7 @@ func (t *claudeCodeTool) turnResult(res *claudecode.TurnResult, err error) *tool
 		IsError:            res.IsError,
 		Mode:               string(res.Mode),
 		Effort:             string(res.Effort),
+		Profile:            res.Profile,
 		PermissionsSkipped: res.PermissionsSkipped,
 		DeniedTools:        res.Denied,
 	}
@@ -364,16 +390,17 @@ func NewClaudeCodeTools(service ClaudeCodeService, config ClaudeCodeConfig) []to
 			"Hand a coding task to Claude Code, a coding agent that reads, edits and runs code in a directory. Starts a new session and runs its first turn. Use mode=plan to get a plan for review before anything is changed. Returns a session_id for follow-up turns with claude_code_continue. Turns often take minutes: set async=true unless this response needs the result.",
 			true,
 			map[string]any{
-				"prompt": map[string]any{"type": "string", "description": "The task. Claude Code sees none of your conversation, so state the goal and why it matters, who or what uses the result, known constraints, and how you will judge it done. Leave the choice of implementation to Claude Code."},
-				"mode":   claudeCodeModeParam,
-				"effort": claudeCodeEffortParam,
-				"model":  map[string]any{"type": "string", "description": "Model for this session. Omit to use the default; claude_code_models lists the available names."},
+				"prompt":  map[string]any{"type": "string", "description": "The task. Claude Code sees none of your conversation, so state the goal and why it matters, who or what uses the result, known constraints, and how you will judge it done. Leave the choice of implementation to Claude Code."},
+				"mode":    claudeCodeModeParam,
+				"effort":  claudeCodeEffortParam,
+				"profile": map[string]any{"type": "string", "description": "Configured profile (provider and settings) for this session. Omit to use the default unless the user asks for one; claude_code_models lists the available names."},
+				"model":   map[string]any{"type": "string", "description": "Model for this session. Omit to use the profile's default; claude_code_models lists the available names."},
 			}, []string{"prompt"},
 			func(t *claudeCodeTool, ctx context.Context, args map[string]any, cwd string) *toolkit.ToolResult {
 				req, err := t.turnArgs(ctx, args, cwd)
 				if err == nil {
 					req.SessionID = ""
-					req.Model, err = t.model(args)
+					req.Profile, req.Model, err = t.profileAndModel(args)
 				}
 				if err != nil {
 					return toolkit.ErrorResult(t.name + ": " + err.Error())
@@ -382,7 +409,7 @@ func NewClaudeCodeTools(service ClaudeCodeService, config ClaudeCodeConfig) []to
 				return t.turnResult(t.service.Run(ctx, req))
 			}),
 		mk("claude_code_continue",
-			"Send the next turn to an existing Claude Code session. The session keeps its mode and effort unless you pass new ones; its model is fixed when the session is created. To approve a plan, continue with mode=execute; to revise it, continue with your feedback. Set async=true unless this response needs the result.",
+			"Send the next turn to an existing Claude Code session. The session keeps its mode and effort unless you pass new ones; its profile and model are fixed when the session is created. To approve a plan, continue with mode=execute; to revise it, continue with your feedback. Set async=true unless this response needs the result.",
 			true,
 			map[string]any{
 				"session_id": claudeCodeSessionParam,
@@ -456,7 +483,7 @@ func NewClaudeCodeTools(service ClaudeCodeService, config ClaudeCodeConfig) []to
 				return jsonResult(t.name, map[string]any{"session": info, "messages": out})
 			}),
 		mk("claude_code_fork",
-			"Copy a Claude Code session into a new one to explore an alternative without disturbing the original. The copy keeps the original's mode, effort and model. Continue it with claude_code_continue.",
+			"Copy a Claude Code session into a new one to explore an alternative without disturbing the original. The copy keeps the original's mode, effort, profile and model. Continue it with claude_code_continue.",
 			false,
 			map[string]any{
 				"session_id":       claudeCodeSessionParam,
@@ -494,14 +521,31 @@ func NewClaudeCodeTools(service ClaudeCodeService, config ClaudeCodeConfig) []to
 			}),
 		func() toolkit.Tool {
 			tool := mk("claude_code_models",
-				"List the model names available to Claude Code sessions and the default one.",
+				"List the profiles and model names available to Claude Code sessions, and the defaults. Each profile has its own models.",
 				false, map[string]any{}, nil,
 				func(t *claudeCodeTool, _ context.Context, _ map[string]any, _ string) *toolkit.ToolResult {
-					models := t.config.Models
+					type profileJSON struct {
+						Name         string   `json:"name"`
+						Description  string   `json:"description,omitempty"`
+						DefaultModel string   `json:"default_model"`
+						Models       []string `json:"models"`
+					}
+					// The top-level names are those of a run without a profile.
+					models, defaultModel, defaultProfile := t.config.Models, t.config.DefaultModel, ""
+					var profiles []profileJSON
+					for _, p := range t.profiles() {
+						if p.IsDefault {
+							models, defaultModel, defaultProfile = p.Models, p.DefaultModel, p.Name
+						}
+						profiles = append(profiles, profileJSON{p.Name, p.Description, p.DefaultModel, p.Models})
+					}
 					if models == nil {
 						models = []string{}
 					}
-					out := map[string]any{"default": t.config.DefaultModel, "models": models}
+					out := map[string]any{"default": defaultModel, "models": models}
+					if len(profiles) > 0 {
+						out["default_profile"], out["profiles"] = defaultProfile, profiles
+					}
 					if len(models) == 0 {
 						out["note"] = "No model list is configured. Omit model to use the default."
 					}

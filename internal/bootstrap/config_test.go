@@ -21,7 +21,7 @@ func TestMain(m *testing.M) {
 
 func TestLoadAuthConfig(t *testing.T) {
 	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
-	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY", "test-key")
 	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
 	t.Setenv("HEPHAESTUS_AUTH_USERNAME", " user ")
 	t.Setenv("HEPHAESTUS_AUTH_PASSWORD", " password ")
@@ -38,7 +38,7 @@ func TestLoadAuthConfig(t *testing.T) {
 
 func TestLoadRejectsMissingOrShortAuthConfig(t *testing.T) {
 	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
-	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY", "test-key")
 	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
 	t.Setenv("HEPHAESTUS_AUTH_USERNAME", "")
 	if _, err := Load(); err == nil {
@@ -54,9 +54,9 @@ func TestLoadRejectsMissingOrShortAuthConfig(t *testing.T) {
 
 func TestLoadClaudeCodeSettings(t *testing.T) {
 	t.Setenv("HEPHAESTUS_DATABASE_URL", "test-dsn")
-	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY", "test-key")
 	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
-	t.Setenv("HEPHAESTUS_CLAUDE_CODE_SETTINGS", " ~/.claude/profiles/opencode-go.json ")
+	t.Setenv("HEPHAESTUS_DEFAULT_CLAUDE_CODE_SETTINGS", " ~/.claude/profiles/opencode-go.json ")
 
 	cfg, err := Load()
 	if err != nil {
@@ -106,7 +106,7 @@ func TestEnvValuesRecordsUnparsableValues(t *testing.T) {
 
 func TestLoadSerpAPIConfig(t *testing.T) {
 	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
-	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY", "test-key")
 	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
 	t.Setenv("HEPHAESTUS_WEB_SEARCH_SERPAPI_API_KEYS", " first, second , ")
 	t.Setenv("HEPHAESTUS_WEB_SEARCH_SERPAPI_ENGINE", "")
@@ -135,8 +135,8 @@ func TestLoadSerpAPIConfig(t *testing.T) {
 func TestLoadLocalModelConfig(t *testing.T) {
 	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
 	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
-	t.Setenv("HEPHAESTUS_LOCAL_MODEL_URL", " http://localhost:8080/v1/ ")
-	t.Setenv("HEPHAESTUS_LOCAL_MODEL_API_KEY", " local-key ")
+	t.Setenv("HEPHAESTUS_DEFAULT_LOCAL_MODEL_URL", " http://localhost:8080/v1/ ")
+	t.Setenv("HEPHAESTUS_DEFAULT_LOCAL_MODEL_API_KEY", " local-key ")
 
 	cfg, err := Load()
 	if err != nil {
@@ -160,7 +160,7 @@ func TestLoadRequiresLLMProvider(t *testing.T) {
 
 func TestLoadWebFetchConfig(t *testing.T) {
 	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
-	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY", "test-key")
 	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
 
 	cfg, err := Load()
@@ -185,7 +185,7 @@ func TestLoadWebFetchConfig(t *testing.T) {
 
 func TestLoadShellBackendConfig(t *testing.T) {
 	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
-	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY", "test-key")
 	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
 
 	cfg, err := Load()
@@ -211,7 +211,7 @@ func TestLoadShellBackendConfig(t *testing.T) {
 
 func TestLoadRejectsInvalidShellBackendConfig(t *testing.T) {
 	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
-	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY", "test-key")
 	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
 	t.Setenv("HEPHAESTUS_SHELL_BACKEND", "container")
 	if _, err := Load(); err == nil {
@@ -232,7 +232,7 @@ func TestLoadRejectsInvalidShellBackendConfig(t *testing.T) {
 
 func TestLoadRequiresFirecrawlKeyByDefault(t *testing.T) {
 	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
-	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY", "test-key")
 	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected missing Firecrawl key error")
@@ -241,7 +241,7 @@ func TestLoadRequiresFirecrawlKeyByDefault(t *testing.T) {
 
 func TestLoadUploadConfig(t *testing.T) {
 	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
-	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY", "test-key")
 	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
 	t.Setenv("HEPHAESTUS_UPLOAD_TEXT_EXTENSIONS", ".TXT, md, txt")
 	t.Setenv("HEPHAESTUS_UPLOAD_FILE_MAX_BYTES", "100")
@@ -263,7 +263,7 @@ func TestLoadUploadConfig(t *testing.T) {
 
 func TestLoadAcceptsDeprecatedOCRCredentialsAndRejectsInvalidUploadLimits(t *testing.T) {
 	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
-	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY", "test-key")
 	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
 	t.Setenv("HEPHAESTUS_BAIDU_OCR_API_KEY", "ocr-key")
 	if _, err := Load(); err != nil {
@@ -278,7 +278,7 @@ func TestLoadAcceptsDeprecatedOCRCredentialsAndRejectsInvalidUploadLimits(t *tes
 
 func TestLoadQQNotificationConfig(t *testing.T) {
 	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
-	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY", "test-key")
 	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
 	t.Setenv("HEPHAESTUS_QQ_APP_ID", " app ")
 	t.Setenv("HEPHAESTUS_QQ_APP_SECRET", " secret ")
@@ -296,7 +296,7 @@ func TestLoadQQNotificationConfig(t *testing.T) {
 
 func TestLoadQQDiscoveryConfigWithoutUserOpenID(t *testing.T) {
 	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
-	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY", "test-key")
 	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
 	t.Setenv("HEPHAESTUS_QQ_APP_ID", "app")
 	t.Setenv("HEPHAESTUS_QQ_APP_SECRET", "secret")
@@ -313,7 +313,7 @@ func TestLoadQQDiscoveryConfigWithoutUserOpenID(t *testing.T) {
 
 func TestLoadRejectsPartialQQNotificationConfig(t *testing.T) {
 	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
-	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY", "test-key")
 	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
 	t.Setenv("HEPHAESTUS_QQ_APP_ID", "app")
 	if _, err := Load(); err == nil {
@@ -323,7 +323,7 @@ func TestLoadRejectsPartialQQNotificationConfig(t *testing.T) {
 
 func TestLoadRejectsInvalidMetaphysics(t *testing.T) {
 	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
-	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY", "test-key")
 	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
 	t.Setenv("HEPHAESTUS_ENV_LOCATION", "")
 	if _, err := Load(); err == nil {
@@ -348,7 +348,7 @@ func TestLoadRejectsInvalidMetaphysics(t *testing.T) {
 
 func TestLoadDrainTimeout(t *testing.T) {
 	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
-	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY", "test-key")
 	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
 
 	cfg, err := Load()
@@ -372,7 +372,7 @@ func TestLoadDrainTimeout(t *testing.T) {
 
 func TestLoadLLMMaxRetries(t *testing.T) {
 	t.Setenv("HEPHAESTUS_DATABASE_URL", "test-dsn")
-	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY", "test-key")
 	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
 
 	cfg, err := Load()
@@ -396,7 +396,7 @@ func TestLoadLLMMaxRetries(t *testing.T) {
 
 func TestLoadHandoffSocket(t *testing.T) {
 	t.Setenv("HEPHAESTUS_POSTGRES_DSN", "test-dsn")
-	t.Setenv("HEPHAESTUS_DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY", "test-key")
 	t.Setenv("HEPHAESTUS_FIRECRAWL_API_KEY", "firecrawl-key")
 	for _, tc := range []struct {
 		name, value, want string
@@ -421,5 +421,17 @@ func TestLoadHandoffSocket(t *testing.T) {
 				t.Fatalf("HandoffSocket = %q, want %q", cfg.HandoffSocket, tc.want)
 			}
 		})
+	}
+}
+
+func TestOverridableEnvPrefersPrefixedName(t *testing.T) {
+	t.Setenv("HEPHAESTUS_DEFAULT_ANTHROPIC_URL", "")
+	t.Setenv("HEPHAESTUS_ANTHROPIC_URL", "http://old.example")
+	if got := overridableEnv("ANTHROPIC_URL"); got != "http://old.example" {
+		t.Fatalf("former name: got %q", got)
+	}
+	t.Setenv("HEPHAESTUS_DEFAULT_ANTHROPIC_URL", "http://new.example")
+	if got := overridableEnv("ANTHROPIC_URL"); got != "http://new.example" {
+		t.Fatalf("prefixed name: got %q", got)
 	}
 }

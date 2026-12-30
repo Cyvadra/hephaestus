@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -133,7 +134,21 @@ var ErrStreamIdle = errors.New("llm: stream idle timeout")
 
 // Client wraps a ds4.Client with Identity-aware request building.
 type Client struct {
+	// ds4 talks to the backends the constructors configured.
 	ds4 *ds4.Client
+	// override replaces ds4 while a configured provider is enabled. Requests
+	// under way keep the client they started with.
+	override atomic.Pointer[route]
+	// base is what the constructors configured, for UseProviders to build on.
+	base backends
+	// providersMu serializes UseProviders and guards the fields below. target
+	// is what override is, or is about to be, built from; nil means none.
+	providersMu  sync.Mutex
+	target       *backends
+	providersSet bool // UseProviders has been called
+	// httpClient is shared by every ds4 client built, so replacing one does
+	// not strand its idle connections.
+	httpClient *http.Client
 	// maxRetries bounds the retries of silent streams. It is shared with the
 	// transport of ds4's HTTP client, which applies it to model discovery.
 	maxRetries *atomic.Int32
@@ -206,21 +221,18 @@ func newDS4Client(apiKey string) *ds4.Client {
 func newClient(apiKey string) *Client {
 	retries := &atomic.Int32{}
 	retries.Store(DefaultMaxRetries)
-	client := ds4.New(apiKey).
-		WithRetry(DefaultMaxRetries).
-		WithHTTPClient(&http.Client{Transport: attemptTransport{maxRetries: retries, base: &http.Transport{
-			Proxy: netproxy.Func,
-			DialContext: (&net.Dialer{
-				Timeout:   30 * time.Second,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
-			TLSHandshakeTimeout:   10 * time.Second,
-			ResponseHeaderTimeout: 120 * time.Second,
-		}}}).
-		WithOfficialProtocol(ds4.ProtocolChat).
-		WithLocalProtocol(ds4.ProtocolChat).
-		WithAnthropicProtocol(ds4.ProtocolAnthropic)
-	return &Client{ds4: client, maxRetries: retries}
+	httpClient := &http.Client{Transport: attemptTransport{maxRetries: retries, base: &http.Transport{
+		Proxy: netproxy.Func,
+		DialContext: (&net.Dialer{
+			Timeout:   30 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 120 * time.Second,
+	}}}
+	client := &Client{base: backends{officialKey: apiKey}, httpClient: httpClient, maxRetries: retries}
+	client.ds4 = client.build(client.base)
+	return client
 }
 
 // New creates a Client authenticated with apiKey.
@@ -233,7 +245,8 @@ func New(apiKey string) *Client {
 func NewWithLocalModel(apiKey, localURL, localAPIKey string) *Client {
 	client := newClient(apiKey)
 	if localURL != "" {
-		client.ds4.WithLocalKey(localAPIKey).WithLocalURL(localURL)
+		client.base.localURL, client.base.localKey = localURL, localAPIKey
+		client.ds4 = client.build(client.base)
 	}
 	return client
 }
@@ -245,13 +258,9 @@ func (c *Client) WithAnthropic(url, apiKey, workspace string, models []string) *
 	if url == "" {
 		return c
 	}
-	c.ds4.WithAnthropicURL(url).WithAnthropicKey(apiKey).WithAnthropicProtocol(ds4.ProtocolAnthropic)
-	if workspace != "" {
-		c.ds4.WithAnthropicWorkspace(workspace)
-	}
-	if len(models) > 0 {
-		c.ds4.WithAnthropicModels(models...)
-	}
+	c.base.anthropicURL, c.base.anthropicKey = url, apiKey
+	c.base.anthropicWorkspace, c.base.anthropicModels = workspace, models
+	c.ds4 = c.build(c.base)
 	return c
 }
 
@@ -260,7 +269,8 @@ func (c *Client) WithAnthropic(url, apiKey, workspace string, models []string) *
 // self-hosted endpoints and for tests that point at a stub server.
 func NewWithBaseURL(apiKey, baseURL string) *Client {
 	client := newClient(apiKey)
-	client.ds4.WithBaseURL(baseURL)
+	client.base.officialURL = baseURL
+	client.ds4 = client.build(client.base)
 	return client
 }
 
@@ -548,7 +558,7 @@ func (c *Client) streamOnce(ctx context.Context, builder *ds4.ChatBuilder, onDel
 // buildChat constructs the shared ChatBuilder state for both Call and
 // CallStream from an Identity, its history, and its available tools.
 func (c *Client) buildChat(ctx context.Context, identity registry.Identity, messages []store.ChatMessage, toolset []toolkit.Tool) (*ds4.ChatBuilder, error) {
-	builder := c.ds4.Chat().Model(modelOrDefault(identity.PreferredModel))
+	builder := c.active().chat(identity.PreferredModel)
 
 	builder.System(identity.SystemPrompt)
 	for _, m := range identity.InjectedMessages {
@@ -701,13 +711,6 @@ func resolveVisualUpload(workspace, relativePath string) (string, error) {
 	return resolved, nil
 }
 
-func modelOrDefault(model string) string {
-	if model == "" {
-		return ds4.ModelDeepSeekV4Flash
-	}
-	return model
-}
-
 // RawCall issues a direct chat completion outside of any Identity/Concierge,
 // for platform-internal callers (e.g. compression) that need their own
 // private system/user prompts. Thinking is left disabled since these calls
@@ -724,7 +727,7 @@ func (c *Client) RawCall(ctx context.Context, systemPrompt, userPrompt string, m
 }
 
 func (c *Client) rawCall(ctx context.Context, systemPrompt, userPrompt string, maxTokens int) (*ds4.ChatResponse, error) {
-	return c.ds4.Chat().
+	return c.active().chat("").
 		Thinking(false).
 		System(systemPrompt).
 		User(userPrompt).

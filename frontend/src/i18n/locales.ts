@@ -242,8 +242,14 @@ export const resources = {
           fullscreen: '全屏', exitFullscreen: '退出全屏', emptyPreview: 'Markdown 预览将显示在这里',
           sampleText: '文本',
         },
+        groups: { assistant: '助理与自动化', system: '系统设置' },
         registryConsole: 'Registry console',
         form: {
+          connection: '连接与模型', protocol: '协议', baseURL: '服务地址', models: '模型列表', apiKeyEnv: 'API Key 环境变量', apiKeyEnvHint: '填写 .env 中的变量名，不是密钥本身；新增或更换密钥后需重启。无需认证可留空',
+          providerDescription: '启用后替代 .env 中同一协议的模型服务，对下一次模型请求生效。', providerEnabledHint: '每种协议只能启用一个，启用此项会自动停用同协议的其他项',
+          baseURLHints: { anthropic: '不含 /v1', openai: '通常以 /v1 结尾', deepseek: '不含 /v1；服务须支持 /beta 路径。留空使用官方地址' }, workspaceHint: '仅未限定单一 workspace 的 Key 需要', providerDefaultModelHint: '用于上下文压缩、总结等内部调用，以及未指定模型的身份；服务不提供 deepseek-flash 时必填', providerModelsHint: '仅当服务不提供模型列表接口时填写；留空则自动获取',
+          profileDescription: '只影响新建的 Claude Code 会话；已有会话继续使用创建时的 settings 文件与模型；删除 Profile 后，其会话无法继续。', profileDescriptionHint: '助理会看到此描述，并据此选择 Profile', defaultProfile: '默认 Profile', defaultProfileHint: '未指定 Profile 时使用；设为默认会取代当前默认项',
+          settingsPath: 'Settings 文件路径', settingsPathHint: '服务器上的 Claude Code settings JSON，支持 ~/；留空使用 CLI 自身配置', defaultModel: '默认模型', defaultModelHint: '留空使用 CLI 默认模型', profileModelsHint: '助理可选的模型；留空则不限制',
           name: '名称', nameNewHint: '保存后名称不可修改', nameEditHint: '名称用于稳定引用，编辑时不可修改',
           basic: '基础信息', description: '描述', modelParameters: '模型参数', optionalSampling: '留空的可选采样参数将以 null 提交。',
           preferredModel: '首选模型', reasoningEffort: '推理强度', contextWindow: '上下文窗口', maxTokens: '最大输出 Tokens',
@@ -268,6 +274,8 @@ export const resources = {
           historyTitle: '运行记录', historyDescription: '该 Job 由调度器按触发器自动执行；此处仅查看与取消，不支持手动触发。', noJobRuns: '该任务还没有运行记录。', cancel: '取消', noSteps: '没有步骤记录', input: '输入', output: '输出', stepTitle: '步骤 {{index}}', workflowAttempt: '工作流 {{name}} · 尝试 {{count}}', cancelRun: '取消运行',
         },
         kinds: {
+          claudeCodeProfiles: { label: 'Claude Code Profile', singular: 'Claude Code Profile', description: '委派编程任务时使用的服务配置与模型' },
+          llmProviders: { label: '模型服务', singular: 'LLM Provider', description: '对话所用模型服务的地址与凭据变量' },
           identities: { label: '身份', singular: 'Identity', description: '模型、推理参数与系统提示词' },
           impressions: { label: '印象', singular: 'Impression', description: '可复用的上下文消息序列' },
           toolGroups: { label: '工具组', singular: 'Tool Group', description: '按用途组织可调用工具' },
@@ -277,10 +285,11 @@ export const resources = {
           constants: { label: '常量', singular: 'Constant', description: '为提示词模板设置可复用变量' },
         },
         summary: {
+          providerEnabled: '{{protocol}} · 已启用', providerDisabled: '{{protocol}} · 未启用', defaultProfile: '默认',
           systemIdentity: '系统身份', messages: '{{count}} 条消息', tools: '{{count}} 个工具',
           concierge: 'Identity · {{identity}}', notConfigured: '未设置', steps: '{{count}} 个步骤', workflows: '{{count}} 个工作流',
         },
-        validation: { nameRequired: '名称不能为空', constantNameInvalid: '变量名只能包含字母、数字和下划线，且不能以数字开头', nicknameTooLong: '昵称不能超过 20 字', promptConstantsMissing: '以下提示词变量尚未定义：{{names}}', promptPlaceholdersInvalid: '以下提示词占位符格式无效：{{names}}' },
+        validation: { nameRequired: '名称不能为空', constantNameInvalid: '变量名只能包含字母、数字和下划线，且不能以数字开头', nicknameTooLong: '昵称不能超过 20 字', promptConstantsMissing: '以下提示词变量尚未定义：{{names}}', promptPlaceholdersInvalid: '以下提示词占位符格式无效：{{names}}', baseURLInvalid: '请输入 http 或 https 地址，且不含凭据或查询参数', deepseekBaseURLInvalid: 'DeepSeek 地址不能以 /v1 结尾；不支持 /beta 的服务请改用 OpenAI 协议', anthropicBaseURLInvalid: 'Anthropic 地址不能以 /v1 结尾，系统会自动添加', apiKeyEnvInvalid: '变量名须形如 HEPHAESTUS_..._API_KEY', defaultModelNotListed: '默认模型必须在模型列表中' },
         undefinedVariablesTitle: '设置变量默认值', undefinedVariablesBody: '以下变量尚未定义。设置默认值后将自动创建它们，并保存当前 Identity。', variableDefaultValue: '{{name}} 的默认值', createVariablesAndSave: '创建并保存',
       },
       project: {
@@ -582,8 +591,14 @@ export const resources = {
           fullscreen: 'Fullscreen', exitFullscreen: 'Exit fullscreen', emptyPreview: 'Markdown preview will appear here',
           sampleText: 'text',
         },
+        groups: { assistant: 'Assistants and automation', system: 'System settings' },
         registryConsole: 'Registry console',
         form: {
+          connection: 'Connection and models', protocol: 'Protocol', baseURL: 'Base URL', models: 'Models', apiKeyEnv: 'API key variable', apiKeyEnvHint: 'Name of the variable in .env, not the key itself. Restart after adding or changing a key. Leave blank if no key is needed.',
+          providerDescription: 'While enabled, replaces the .env backend of the same protocol, starting with the next model request.', providerEnabledHint: 'One provider per protocol can be enabled; enabling this one disables the others',
+          baseURLHints: { anthropic: 'Without /v1', openai: 'Usually ends in /v1', deepseek: 'Without /v1; the server must support the /beta route. Leave blank for the official API' }, workspaceHint: 'Only for keys not scoped to one workspace', providerDefaultModelHint: 'Used for internal calls such as compression and summaries, and for identities without a model. Required if the server does not offer deepseek-flash', providerModelsHint: 'Only for servers without a models endpoint; leave blank to discover models',
+          profileDescription: 'Applies to new Claude Code sessions only. Existing sessions keep the settings file and model they were created with, but cannot continue once the profile is deleted.', profileDescriptionHint: 'Shown to the assistant to help it choose a profile', defaultProfile: 'Default profile', defaultProfileHint: 'Used when no profile is named; replaces the current default',
+          settingsPath: 'Settings file path', settingsPathHint: 'Claude Code settings JSON on the server; ~/ is supported. Leave blank to use the CLI’s own settings', defaultModel: 'Default model', defaultModelHint: 'Leave blank for the CLI default', profileModelsHint: 'Models the assistant may choose; leave blank for no restriction',
           name: 'Name', nameNewHint: 'The name cannot be changed after saving', nameEditHint: 'The name is a stable reference and cannot be changed while editing',
           basic: 'Basic information', description: 'Description', modelParameters: 'Model parameters', optionalSampling: 'Optional sampling parameters left blank are submitted as null.',
           preferredModel: 'Preferred model', reasoningEffort: 'Reasoning effort', contextWindow: 'Context window', maxTokens: 'Maximum output tokens', systemPrompt: 'System prompt', systemPromptSection: 'System Prompt', markdownSupport: 'GitHub Flavored Markdown and mathematical expressions are supported.', injectedMessages: 'Injected messages', injectedMessagesDescription: 'Messages are appended to the identity context in their current order.', messages: 'Messages', enabledStatus: 'Enabled', messageSequence: 'Message sequence', tools: 'Tools', availableTools: '{{count}} system tools available', searchAndAddTools: 'Search and add tools', nickname: 'Nickname', nicknameHint: 'Will be displayed as subtitle of a session; maximum 20 characters', contextAndCapabilities: 'Context and capabilities', contextCapabilitiesDescription: 'Options come from the complete current system configuration, including static files and database overrides.', impressions: 'Impressions', toolGroups: 'Tool groups', plugins: 'Plugins', injectedInOrder: 'Injected into context in added order', enableToolGroups: 'Enable grouped tools for this assistant', registeredPlugins: 'Plugins registered by the system runtime', availableProjects: 'Available projects', availableProjectsDescription: 'Only listed projects can select this assistant when creating a chat.', projects: 'Projects', availableProjectsCount: '{{count}} projects available', searchIdentity: 'Search identities', searchImpression: 'Search impressions', searchToolGroup: 'Search tool groups', searchPlugin: 'Search plugins', searchProject: 'Search and add projects', searchConcierge: 'Search concierges', dataContract: 'Data contract', executionSteps: 'Execution steps', addStep: 'Add step', title: 'Title', goal: 'Goal', schedule: 'Schedule', triggerExpression: 'Trigger expression', triggerHint: 'expr-lang/expr expression using the server time zone; click a variable below to insert it', dailyMax: 'Daily maximum executions', workflows: 'Workflows', workflowDescription: 'Each binding runs its workflow in the specified project; max_attempts is the total attempt count.', workflowBindings: 'Workflow bindings', instruction: 'Instruction', message: 'Message {{count}}', messageRole: 'Message {{count}} role', deleteMessage: 'Delete message', messageContent: 'Message {{count}} content', messagePlaceholder: 'Enter a system instruction or context content', addInstruction: 'Add instruction', addConversation: 'Add conversation', adjustOrder: 'Adjust message order', moveTop: 'Move to top', moveUp: 'Move up', moveDown: 'Move down', moveBottom: 'Move to bottom', conversation: 'Conversation {{count}}', deleteConversation: 'Delete conversation', userQuestion: 'Conversation {{count}} user question', assistantAnswer: 'Conversation {{count}} assistant answer', userQuestionPlaceholder: 'Enter the user question', assistantAnswerPlaceholder: 'Enter the assistant answer; Markdown is supported', editAnswer: 'Edit answer', previewMarkdown: 'Preview Markdown', edit: 'Edit', preview: 'Preview', emptyMarkdownPreview: 'Markdown preview will appear here', validJson: 'Enter a valid JSON value', workflow: 'Workflow', project: 'Project', selectOrEnter: 'Select or enter', maxAttempts: 'Maximum attempts', retryDelay: 'Retry delay (seconds)', deleteBinding: 'Delete binding', input: 'Input', inputPlaceholderHint: 'JSON; string leaves may reference ${...} placeholders', addWorkflow: 'Add workflow', triggerExample: 'For example, Hour >= 9 && ExecutionsToday == 0', triggerDescription: 'Desired run time', triggerDescriptionPlaceholder: 'Describe when to run, e.g. once every weekday at 9am', triggerGenerate: 'Generate', triggerGenerateFailed: 'Failed to generate trigger expression',
@@ -592,6 +607,8 @@ export const resources = {
         },
         runs: { pending: 'Pending', running: 'Running', succeeded: 'Succeeded', failed: 'Failed', fatal: 'Fatal error', cancelled: 'Cancelled', interrupted: 'Interrupted', completed_with_errors: 'Completed with errors', loadFailed: 'Failed to load runs', invalidInput: 'Input must be a valid JSON object', startFailed: 'Failed to start', detailFailed: 'Failed to load details', cancelFailed: 'Failed to cancel', testerTitle: 'Test workflow', testerDescription: 'Enter input and start a workflow run, then view each step in real time.', inputJson: 'Input JSON', schemaPrefill: 'Prefilled from input_schema', start: 'Start run', refresh: 'Refresh', live: 'Running #{{id}}', step: 'Step {{index}}: {{text}}', preparing: 'Preparing…', noRuns: 'No runs yet. Click “Start run” above to begin testing.', attempt: 'Attempt {{count}}', historyTitle: 'Run history', historyDescription: 'This job is scheduled automatically by its trigger. You can view and cancel runs here, but not start them manually.', noJobRuns: 'This job has no runs yet.', cancel: 'Cancel', noSteps: 'No step records', input: 'Input', output: 'Output', stepTitle: 'Step {{index}}', workflowAttempt: 'Workflow {{name}} · Attempt {{count}}', cancelRun: 'Cancel run' },
         kinds: {
+          claudeCodeProfiles: { label: 'Claude Code profiles', singular: 'Claude Code profile', description: 'Settings and models for delegated coding tasks' },
+          llmProviders: { label: 'LLM providers', singular: 'LLM provider', description: 'Addresses and key variables of chat model backends' },
           identities: { label: 'Identities', singular: 'Identity', description: 'Model, reasoning parameters, and system prompts' },
           impressions: { label: 'Impressions', singular: 'Impression', description: 'Reusable contextual message sequences' },
           toolGroups: { label: 'Tool groups', singular: 'Tool group', description: 'Callable tools organized by purpose' },
@@ -601,10 +618,11 @@ export const resources = {
           constants: { label: 'Constants', singular: 'Constant', description: 'Reusable variables for prompt templates' },
         },
         summary: {
+          providerEnabled: '{{protocol}} · enabled', providerDisabled: '{{protocol}} · disabled', defaultProfile: 'Default',
           systemIdentity: 'System identity', messages: '{{count}} messages', tools: '{{count}} tools',
           concierge: 'Identity · {{identity}}', notConfigured: 'Not configured', steps: '{{count}} steps', workflows: '{{count}} workflows',
         },
-        validation: { nameRequired: 'Name is required', constantNameInvalid: 'Variable names may contain letters, numbers, and underscores, and cannot start with a number', nicknameTooLong: 'Nickname cannot exceed 20 characters', promptConstantsMissing: 'These prompt variables are undefined: {{names}}', promptPlaceholdersInvalid: 'These prompt placeholders are invalid: {{names}}' },
+        validation: { nameRequired: 'Name is required', constantNameInvalid: 'Variable names may contain letters, numbers, and underscores, and cannot start with a number', nicknameTooLong: 'Nickname cannot exceed 20 characters', promptConstantsMissing: 'These prompt variables are undefined: {{names}}', promptPlaceholdersInvalid: 'These prompt placeholders are invalid: {{names}}', baseURLInvalid: 'Enter an http or https URL without credentials or a query', deepseekBaseURLInvalid: 'A DeepSeek URL must not end in /v1; use the OpenAI protocol for servers without /beta', anthropicBaseURLInvalid: 'An Anthropic URL must not end in /v1; it is added automatically', apiKeyEnvInvalid: 'The variable must be named HEPHAESTUS_..._API_KEY', defaultModelNotListed: 'The default model must be in the model list' },
         undefinedVariablesTitle: 'Set variable defaults', undefinedVariablesBody: 'These variables are undefined. Their defaults will be saved as new constants before this Identity is saved.', variableDefaultValue: 'Default value for {{name}}', createVariablesAndSave: 'Create and save',
       },
       project: {

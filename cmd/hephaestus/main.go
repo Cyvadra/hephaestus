@@ -167,6 +167,10 @@ func main() {
 		}).
 		WithStreamIdleTimeout(streamIdleTimeout(cfg.LLMStreamIdleTimeoutSeconds)).
 		WithMaxRetries(cfg.LLMMaxRetries)
+	// Tools read system settings through the store when they run; the
+	// registry itself is loaded further down, once every tool is known.
+	registryStore := registry.NewStore(&registry.Registry{})
+	registryStore.OnPublish(func(reg *registry.Registry) { llmClient.UseProviders(reg.EnabledLLMProviders()) })
 	sessions := session.New(db)
 	subagentSvc := subagent.New(db)
 	toolReg.Register(tools.NewChatHistorySearchTool(db, sessions))
@@ -219,9 +223,17 @@ func main() {
 	var claudeCodeSvc tools.ClaudeCodeService
 	if cfg.ClaudeCodeEnabled {
 		claudeCode, err := claudecode.NewManager(claudecode.Config{
-			CLIPath:     cfg.ClaudeCodeCLIPath,
-			Model:       cfg.ClaudeCodeModel,
-			Settings:    cfg.ClaudeCodeSettings,
+			CLIPath:  cfg.ClaudeCodeCLIPath,
+			Model:    cfg.ClaudeCodeModel,
+			Settings: cfg.ClaudeCodeSettings,
+			ProfileSettings: func(name string) (string, error) {
+				profile, ok := registryStore.Current().ClaudeCodeProfiles[name]
+				if !ok {
+					return "", errors.New("it no longer exists; recreate it, or start a new session")
+				}
+				return profile.ExpandedSettingsPath()
+			},
+			Sessions:    claudeCodeSessions{db},
 			IdleTimeout: time.Duration(cfg.ClaudeCodeIdleTimeoutSeconds) * time.Second,
 			MaxSessions: cfg.ClaudeCodeMaxSessions,
 			MaxTurnTime: time.Duration(cfg.ClaudeCodeMaxTurnTimeoutSeconds) * time.Second,
@@ -238,7 +250,10 @@ func main() {
 		AllowSkipPermissions: cfg.ClaudeCodeAllowSkipPermissions,
 		Models:               cfg.ClaudeCodeModels,
 		DefaultModel:         cfg.ClaudeCodeModel,
-		MaxTurnTime:          time.Duration(cfg.ClaudeCodeMaxTurnTimeoutSeconds) * time.Second,
+		Profiles: func() []registry.ClaudeCodeProfile {
+			return registryStore.Current().SortedClaudeCodeProfiles()
+		},
+		MaxTurnTime: time.Duration(cfg.ClaudeCodeMaxTurnTimeoutSeconds) * time.Second,
 	}) {
 		toolReg.Register(tool)
 	}
@@ -277,7 +292,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("registry: %v", err)
 	}
-	registryStore := registry.NewStore(reg)
+	registryStore.Publish(reg)
 	configs, err := registry.NewService(db, registryStore, toolReg.KnownNames(), pluginReg.KnownNames(), pluginReg.Descriptions())
 	if err != nil {
 		log.Fatalf("registry: configuration service: %v", err)
@@ -619,4 +634,19 @@ func (s autoApproveStore) AutoApprove(sessionID uint) (bool, error) {
 
 func (s autoApproveStore) SetAutoApprove(sessionID uint, enabled bool) error {
 	return store.SetSessionAutoApprove(s.db, sessionID, enabled)
+}
+
+// claudeCodeSessions persists what Claude Code sessions were created with.
+type claudeCodeSessions struct{ db *gorm.DB }
+
+func (s claudeCodeSessions) LoadSession(id string) (claudecode.SessionRecord, bool, error) {
+	row, err := store.LoadClaudeCodeSession(s.db, id)
+	if err != nil || row == nil {
+		return claudecode.SessionRecord{}, false, err
+	}
+	return claudecode.SessionRecord{Profile: row.Profile, Settings: row.Settings, Model: row.Model}, true, nil
+}
+
+func (s claudeCodeSessions) SaveSession(id string, r claudecode.SessionRecord) error {
+	return store.SaveClaudeCodeSession(s.db, id, r.Profile, r.Settings, r.Model)
 }

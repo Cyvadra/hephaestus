@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -32,6 +33,9 @@ type SyncResult struct {
 // runtime requests. Published registries must not be mutated.
 type Store struct {
 	current atomic.Pointer[Registry]
+
+	mu        sync.Mutex // serializes Publish and guards onPublish
+	onPublish []func(*Registry)
 }
 
 func NewStore(initial *Registry) *Store {
@@ -50,7 +54,20 @@ func (s *Store) Publish(reg *Registry) {
 	if reg == nil {
 		panic("registry: cannot publish nil registry")
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.current.Store(reg)
+	for _, notify := range s.onPublish {
+		notify(reg)
+	}
+}
+
+// OnPublish calls notify with every registry published from now on, in order.
+// It must return quickly and must not publish.
+func (s *Store) OnPublish(notify func(*Registry)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onPublish = append(s.onPublish, notify)
 }
 
 // Clone returns an independent registry map set. Config records are treated
@@ -64,6 +81,9 @@ func (r *Registry) Clone() *Registry {
 		Workflows:   cloneMap(r.Workflows),
 		Jobs:        cloneMap(r.Jobs),
 		Constants:   cloneMap(r.Constants),
+
+		LLMProviders:       cloneMap(r.LLMProviders),
+		ClaudeCodeProfiles: cloneMap(r.ClaudeCodeProfiles),
 	}
 }
 
@@ -96,6 +116,9 @@ func emptyRegistry() *Registry {
 		Workflows:   map[string]Workflow{},
 		Jobs:        map[string]Job{},
 		Constants:   map[string]Constant{},
+
+		LLMProviders:       map[string]LLMProvider{},
+		ClaudeCodeProfiles: map[string]ClaudeCodeProfile{},
 	}
 }
 
@@ -108,10 +131,8 @@ func SyncTemplates(db *gorm.DB, templates []Template, knownTools, knownPlugins m
 	var candidate *Registry
 	var result SyncResult
 	err := db.Transaction(func(tx *gorm.DB) error {
-		if tx.Dialector.Name() == "postgres" {
-			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", "hephaestus:registry-template-sync").Error; err != nil {
-				return fmt.Errorf("registry: lock template synchronization: %w", err)
-			}
+		if err := lockRegistry(tx); err != nil {
+			return err
 		}
 		for _, template := range templates {
 			decision, err := syncTemplate(tx, template)
@@ -141,6 +162,21 @@ func SyncTemplates(db *gorm.DB, templates []Template, knownTools, knownPlugins m
 		return nil, SyncResult{}, err
 	}
 	return candidate, result, nil
+}
+
+// lockRegistry serializes registry writers across processes until tx ends, so
+// that each validates against the others' committed records. SQLite already
+// admits one writer at a time.
+func lockRegistry(tx *gorm.DB) error {
+	if tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+	// The key predates its use beyond template synchronization. Keeping it
+	// also serializes with older versions during an upgrade.
+	if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", "hephaestus:registry-template-sync").Error; err != nil {
+		return fmt.Errorf("registry: lock registry: %w", err)
+	}
+	return nil
 }
 
 type syncDecision uint8
@@ -190,12 +226,8 @@ func syncTemplate(tx *gorm.DB, template Template) (syncDecision, error) {
 		return syncPreserved, nil
 	}
 
-	updatedAt, err := recordUpdatedAt(template.Kind, model)
-	if err != nil {
-		return syncPreserved, err
-	}
 	decision := syncPreserved
-	if template.ModifiedAt.After(updatedAt) {
+	if template.ModifiedAt.After(model.(interface{ lastUpdated() time.Time }).lastUpdated()) {
 		if err := replaceRecord(tx, template.Kind, template.Value); err != nil {
 			return syncPreserved, fmt.Errorf("registry: update template %s %q: %w", template.Kind, template.Name, err)
 		}
@@ -219,27 +251,6 @@ func saveTemplateState(tx *gorm.DB, template Template) error {
 		return fmt.Errorf("registry: save template state %s %q: %w", template.Kind, template.Name, err)
 	}
 	return nil
-}
-
-func recordUpdatedAt(kind Kind, value any) (time.Time, error) {
-	switch typed := value.(type) {
-	case *Identity:
-		return typed.UpdatedAt, nil
-	case *Impression:
-		return typed.UpdatedAt, nil
-	case *ToolGroup:
-		return typed.UpdatedAt, nil
-	case *Concierge:
-		return typed.UpdatedAt, nil
-	case *Workflow:
-		return typed.UpdatedAt, nil
-	case *Job:
-		return typed.UpdatedAt, nil
-	case *Constant:
-		return typed.UpdatedAt, nil
-	default:
-		return time.Time{}, wrongPayload(kind)
-	}
 }
 
 func replaceRecord(tx *gorm.DB, kind Kind, value any) error {
@@ -346,6 +357,35 @@ func loadDatabaseInto(db *gorm.DB, reg *Registry) error {
 		}
 		reg.Constants[value.Name] = value
 	}
+
+	var providers []LLMProvider
+	if err := db.Find(&providers).Error; err != nil {
+		return fmt.Errorf("registry: load database llm providers: %w", err)
+	}
+	for index := range providers {
+		if err := validatePersistedName(KindLLMProvider, providers[index].Name); err != nil {
+			return err
+		}
+		if err := normalizeLLMProvider(&providers[index]); err != nil {
+			return err
+		}
+		reg.LLMProviders[providers[index].Name] = providers[index]
+	}
+
+	var profiles []ClaudeCodeProfile
+	if err := db.Find(&profiles).Error; err != nil {
+		return fmt.Errorf("registry: load database claude code profiles: %w", err)
+	}
+	for index := range profiles {
+		if err := validatePersistedName(KindClaudeCodeProfile, profiles[index].Name); err != nil {
+			return err
+		}
+		if err := normalizeClaudeCodeProfile(&profiles[index]); err != nil {
+			return err
+		}
+		reg.ClaudeCodeProfiles[profiles[index].Name] = profiles[index]
+	}
+	reg.resolveActiveDuplicates()
 
 	return nil
 }

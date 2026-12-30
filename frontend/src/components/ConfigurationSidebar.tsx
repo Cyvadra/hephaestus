@@ -1,9 +1,9 @@
-import { Bot, Braces, BriefcaseBusiness, ChevronDown, ChevronLeft, CircleUserRound, Plus, Search, Sparkles, Workflow, Wrench } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { Bot, Braces, BriefcaseBusiness, ChevronDown, ChevronLeft, CircleUserRound, Plus, Search, Server, Sparkles, SquareTerminal, Workflow, Wrench } from 'lucide-react'
+import { Fragment, useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { listConfigurations } from '../api/client'
 import type { Configuration, ConfigurationKind } from '../api/types'
-import { CONFIGURATION_META, configurationSummary, type TranslationDescriptor } from './configuration/model'
+import { CONFIGURATION_GROUPS, CONFIGURATION_META, configurationSummary, type TranslationDescriptor } from './configuration/model'
 
 export type ConfigurationLists = Partial<Record<ConfigurationKind, Configuration[]>>
 
@@ -26,6 +26,8 @@ const ICONS = {
   workflows: Workflow,
   jobs: BriefcaseBusiness,
   constants: Braces,
+  'llm-providers': Server,
+  'claude-code-profiles': SquareTerminal,
 }
 
 export default function ConfigurationSidebar({ activeKind, activeName, refreshKey, onBack, onSelect, onCreate, onOpenConstants, onListsChange }: Props) {
@@ -75,7 +77,7 @@ export default function ConfigurationSidebar({ activeKind, activeName, refreshKe
       </div>
       <div className="configuration-search"><Search aria-hidden="true" size={15} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder={t('configuration.search')} /></div>
       <div className="configuration-sidebar-list">
-        {CONFIGURATION_META.map(meta => {
+        {CONFIGURATION_GROUPS.map(({ group, items }) => <Fragment key={group}><h2 className="configuration-sidebar-section">{t(`configuration.groups.${group}`)}</h2>{items.map(meta => {
           const Icon = ICONS[meta.kind]
           const values = lists[meta.kind] ?? []
           const label = t(`${meta.translationKey}.label`)
@@ -108,7 +110,7 @@ export default function ConfigurationSidebar({ activeKind, activeName, refreshKe
               </div>}
             </section>
           )
-        })}
+        })}</Fragment>)}
       </div>
     </>
   )

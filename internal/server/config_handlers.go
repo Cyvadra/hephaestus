@@ -157,7 +157,7 @@ func (s *Server) configurationCatalog(c *gin.Context) {
 // listConfigurations godoc
 //
 //	@Summary		List configurations
-//	@Description	Returns all database-backed configuration records. The kind must be identities, impressions, tool-groups, concierges, workflows, jobs, or constants.
+//	@Description	Returns all database-backed configuration records. The kind must be identities, impressions, tool-groups, concierges, workflows, jobs, constants, llm-providers, or claude-code-profiles.
 //	@Tags			configurations
 //	@Produce		json
 //	@Param			kind	path	string	true	"Configuration kind"

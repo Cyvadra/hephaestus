@@ -162,7 +162,7 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap: projects root: %w", err)
 	}
-	claudeCodeSettings, err := fsutil.ExpandHome(strings.TrimSpace(os.Getenv("HEPHAESTUS_CLAUDE_CODE_SETTINGS")))
+	claudeCodeSettings, err := fsutil.ExpandHome(strings.TrimSpace(overridableEnv("CLAUDE_CODE_SETTINGS")))
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap: claude code settings: %w", err)
 	}
@@ -177,13 +177,13 @@ func Load() (*Config, error) {
 		JWTSecret:                       strings.TrimSpace(os.Getenv("HEPHAESTUS_JWT_SECRET")),
 		ConfigDir:                       getenvDefault("HEPHAESTUS_CONFIG_DIR", "./config"),
 		DatabaseURL:                     databaseURL(),
-		DeepSeekAPIKey:                  os.Getenv("HEPHAESTUS_DEEPSEEK_API_KEY"),
-		LocalModelURL:                   strings.TrimRight(strings.TrimSpace(os.Getenv("HEPHAESTUS_LOCAL_MODEL_URL")), "/"),
-		LocalModelAPIKey:                strings.TrimSpace(os.Getenv("HEPHAESTUS_LOCAL_MODEL_API_KEY")),
-		AnthropicURL:                    strings.TrimRight(strings.TrimSpace(os.Getenv("HEPHAESTUS_ANTHROPIC_URL")), "/"),
-		AnthropicAPIKey:                 strings.TrimSpace(os.Getenv("HEPHAESTUS_ANTHROPIC_API_KEY")),
-		AnthropicWorkspace:              strings.TrimSpace(os.Getenv("HEPHAESTUS_ANTHROPIC_WORKSPACE")),
-		AnthropicModels:                 splitCommaSeparated(os.Getenv("HEPHAESTUS_ANTHROPIC_MODELS")),
+		DeepSeekAPIKey:                  overridableEnv("DEEPSEEK_API_KEY"),
+		LocalModelURL:                   strings.TrimRight(strings.TrimSpace(overridableEnv("LOCAL_MODEL_URL")), "/"),
+		LocalModelAPIKey:                strings.TrimSpace(overridableEnv("LOCAL_MODEL_API_KEY")),
+		AnthropicURL:                    strings.TrimRight(strings.TrimSpace(overridableEnv("ANTHROPIC_URL")), "/"),
+		AnthropicAPIKey:                 strings.TrimSpace(overridableEnv("ANTHROPIC_API_KEY")),
+		AnthropicWorkspace:              strings.TrimSpace(overridableEnv("ANTHROPIC_WORKSPACE")),
+		AnthropicModels:                 splitCommaSeparated(overridableEnv("ANTHROPIC_MODELS")),
 		QQAppID:                         strings.TrimSpace(os.Getenv("HEPHAESTUS_QQ_APP_ID")),
 		QQAppSecret:                     strings.TrimSpace(os.Getenv("HEPHAESTUS_QQ_APP_SECRET")),
 		QQUserOpenID:                    strings.TrimSpace(os.Getenv("HEPHAESTUS_QQ_USER_OPENID")),
@@ -200,8 +200,8 @@ func Load() (*Config, error) {
 		ClaudeCodeEnabled:               env.bool("HEPHAESTUS_CLAUDE_CODE_ENABLED"),
 		ClaudeCodeAllowSkipPermissions:  env.bool("HEPHAESTUS_CLAUDE_CODE_ALLOW_SKIP_PERMISSIONS"),
 		ClaudeCodeCLIPath:               strings.TrimSpace(os.Getenv("HEPHAESTUS_CLAUDE_CODE_CLI_PATH")),
-		ClaudeCodeModel:                 strings.TrimSpace(os.Getenv("HEPHAESTUS_CLAUDE_CODE_MODEL")),
-		ClaudeCodeModels:                splitCommaSeparated(os.Getenv("HEPHAESTUS_CLAUDE_CODE_MODELS")),
+		ClaudeCodeModel:                 strings.TrimSpace(overridableEnv("CLAUDE_CODE_MODEL")),
+		ClaudeCodeModels:                splitCommaSeparated(overridableEnv("CLAUDE_CODE_MODELS")),
 		ClaudeCodeSettings:              claudeCodeSettings,
 		ClaudeCodeIdleTimeoutSeconds:    env.int("HEPHAESTUS_CLAUDE_CODE_IDLE_TIMEOUT_SECONDS", 900),
 		ClaudeCodeMaxSessions:           env.int("HEPHAESTUS_CLAUDE_CODE_MAX_SESSIONS", 8),
@@ -260,7 +260,7 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_DATABASE_URL is required")
 	}
 	if cfg.DeepSeekAPIKey == "" && cfg.LocalModelURL == "" && cfg.AnthropicURL == "" {
-		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_DEEPSEEK_API_KEY, HEPHAESTUS_LOCAL_MODEL_URL or HEPHAESTUS_ANTHROPIC_URL is required")
+		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY, HEPHAESTUS_DEFAULT_LOCAL_MODEL_URL or HEPHAESTUS_DEFAULT_ANTHROPIC_URL is required")
 	}
 	if cfg.EnvironmentLocation == "" {
 		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_ENV_LOCATION is required")
@@ -308,10 +308,10 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_WEB_FETCH_PROVIDER must be firecrawl, local or deepseek")
 	}
 	if cfg.WebFetchProvider == "deepseek" && cfg.DeepSeekAPIKey == "" {
-		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_DEEPSEEK_API_KEY is required when web fetch provider is deepseek")
+		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY is required when web fetch provider is deepseek")
 	}
 	if cfg.ClaudeCodeModel != "" && len(cfg.ClaudeCodeModels) > 0 && !slices.Contains(cfg.ClaudeCodeModels, cfg.ClaudeCodeModel) {
-		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_CLAUDE_CODE_MODEL %q must be one of HEPHAESTUS_CLAUDE_CODE_MODELS", cfg.ClaudeCodeModel)
+		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_DEFAULT_CLAUDE_CODE_MODEL %q must be one of HEPHAESTUS_DEFAULT_CLAUDE_CODE_MODELS", cfg.ClaudeCodeModel)
 	}
 	if cfg.ShellBackend != "local" && cfg.ShellBackend != "ssh" {
 		return nil, fmt.Errorf("bootstrap: HEPHAESTUS_SHELL_BACKEND must be local or ssh")
@@ -338,14 +338,27 @@ func Load() (*Config, error) {
 }
 
 // databaseURL prefers HEPHAESTUS_DATABASE_URL and falls back to the
-// deprecated HEPHAESTUS_POSTGRES_DSN so existing installations keep working.
+// deprecated HEPHAESTUS_POSTGRES_DSN.
 func databaseURL() string {
-	if url := strings.TrimSpace(os.Getenv("HEPHAESTUS_DATABASE_URL")); url != "" {
-		return url
+	return strings.TrimSpace(renamedEnv("HEPHAESTUS_DATABASE_URL", "HEPHAESTUS_POSTGRES_DSN"))
+}
+
+// overridableEnv reads HEPHAESTUS_DEFAULT_<name>. The prefix marks settings that
+// a database record under Configuration > System settings can override. The
+// former name lacks DEFAULT_.
+func overridableEnv(name string) string {
+	return renamedEnv("HEPHAESTUS_DEFAULT_"+name, "HEPHAESTUS_"+name)
+}
+
+// renamedEnv reads the variable name, falling back to its deprecated former
+// name so existing installations keep working.
+func renamedEnv(name, former string) string {
+	if value := os.Getenv(name); strings.TrimSpace(value) != "" {
+		return value
 	}
-	legacy := strings.TrimSpace(os.Getenv("HEPHAESTUS_POSTGRES_DSN"))
-	if legacy != "" {
-		log.Printf("bootstrap: HEPHAESTUS_POSTGRES_DSN is deprecated; rename it to HEPHAESTUS_DATABASE_URL")
+	legacy := os.Getenv(former)
+	if strings.TrimSpace(legacy) != "" {
+		log.Printf("bootstrap: %s is deprecated; rename it to %s", former, name)
 	}
 	return legacy
 }

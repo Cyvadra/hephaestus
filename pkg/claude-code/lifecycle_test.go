@@ -63,15 +63,19 @@ func TestStartingSessionCountsTowardLimit(t *testing.T) {
 	m.cfg.MaxSessions = 1
 	ctx := context.Background()
 	req := Request{Owner: 1, Cwd: t.TempDir(), Prompt: "hi"}
-	a, err := m.open(ctx, req, "", m.resolve(req))
+	set, err := m.resolve(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.open(ctx, req, "", m.resolve(req)); !errors.Is(err, ErrTooManySessions) {
+	a, err := m.open(ctx, req, "", set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.open(ctx, req, "", set); !errors.Is(err, ErrTooManySessions) {
 		t.Fatalf("err = %v, want ErrTooManySessions", err)
 	}
 	m.drop(a)
-	b, err := m.open(ctx, req, "", m.resolve(req))
+	b, err := m.open(ctx, req, "", set)
 	if err != nil {
 		t.Fatalf("slot not released after drop: %v", err)
 	}

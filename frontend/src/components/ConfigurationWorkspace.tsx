@@ -1,10 +1,10 @@
 import { AlertCircle, Check, ChevronDown, ChevronLeft, CopyPlus, LoaderCircle, MessageSquareText, Plus, RotateCcw, Save, Trash2, X } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { createConfiguration, deleteConfiguration, getConfiguration, getConfigurationCatalog, listConfigurations, replaceConfiguration } from '../api/client'
 import type { Configuration, ConfigurationByKind, ConfigurationCatalog, ConfigurationKind, ConstantConfiguration } from '../api/types'
 import ConfigurationForm from './configuration/ConfigurationForm'
-import { CONFIGURATION_META, createEmptyConfiguration, findUndefinedPromptVariables, getConfigurationMeta, type TranslationDescriptor, validateConfiguration } from './configuration/model'
+import { CONFIGURATION_GROUPS, createEmptyConfiguration, duplicateConfiguration, findUndefinedPromptVariables, getConfigurationMeta, type TranslationDescriptor, validateConfiguration } from './configuration/model'
 import { JobRunsPanel, WorkflowRunTester } from './configuration/RunTester'
 import type { ConfigurationLists } from './ConfigurationSidebar'
 
@@ -66,7 +66,7 @@ export default function ConfigurationWorkspace({ kind, name, isConstantsOverview
     if (isNew) {
       const empty = createEmptyConfiguration(kind) as Configuration
       const duplicate = duplicateValueRef.current
-      setValue(duplicate == null ? empty : { ...structuredClone(duplicate), name: '' } as Configuration)
+      setValue(duplicate == null ? empty : duplicateConfiguration(kind, duplicate))
       setValueSelectionKey(selectionKey)
       setBaseline(JSON.stringify(empty))
       return
@@ -195,7 +195,7 @@ export default function ConfigurationWorkspace({ kind, name, isConstantsOverview
 function ConfigurationOverview({ lists, onCreate, onSelect, onOpenConstants, onReturnToChat }: { lists: ConfigurationLists; onCreate: (kind: ConfigurationKind) => void; onSelect: (kind: ConfigurationKind, name: string) => void; onOpenConstants: () => void; onReturnToChat: () => void }) {
   const { t } = useTranslation()
   const [expandedKind, setExpandedKind] = useState<ConfigurationKind | null>(null)
-  return <div className="configuration-overview"><div className="configuration-overview-heading"><span className="configuration-registry-label">{t('configuration.registryConsole')}</span><button className="configuration-eyebrow configuration-return configuration-return-chat" type="button" onClick={onReturnToChat}><ChevronLeft size={15} /><MessageSquareText size={14} />{t('app.returnToChat')}</button><h1>{t('configuration.databaseConfiguration')}</h1><p>{t('configuration.overview')}</p></div><div className="configuration-overview-grid">{CONFIGURATION_META.map(meta => {
+  return <div className="configuration-overview"><div className="configuration-overview-heading"><span className="configuration-registry-label">{t('configuration.registryConsole')}</span><button className="configuration-eyebrow configuration-return configuration-return-chat" type="button" onClick={onReturnToChat}><ChevronLeft size={15} /><MessageSquareText size={14} />{t('app.returnToChat')}</button><h1>{t('configuration.databaseConfiguration')}</h1><p>{t('configuration.overview')}</p></div>{CONFIGURATION_GROUPS.map(({ group, items }) => <Fragment key={group}><h2 className="configuration-overview-section">{t(`configuration.groups.${group}`)}</h2><div className="configuration-overview-grid">{items.map(meta => {
     const values = lists[meta.kind] ?? []
     const expanded = expandedKind === meta.kind
     const label = t(`${meta.translationKey}.label`)
@@ -206,7 +206,7 @@ function ConfigurationOverview({ lists, onCreate, onSelect, onOpenConstants, onR
       {meta.kind !== 'constants' && <button className="configuration-overview-create" type="button" onClick={event => { event.stopPropagation(); onCreate(meta.kind) }}><Plus size={15} />{t('configuration.create', { name: label })}</button>}
       {expanded && meta.kind !== 'constants' && <div className="configuration-overview-records">{values.length === 0 ? <span>{t('configuration.createFirst', { name: label })}</span> : values.map(value => <button type="button" key={value.name} onClick={event => { event.stopPropagation(); onSelect(meta.kind, value.name) }}><strong>{value.name}</strong></button>)}</div>}
     </section>
-  })}</div></div>
+  })}</div></Fragment>)}</div>
 }
 
 type ConstantDraft = ConstantConfiguration & { id: number }

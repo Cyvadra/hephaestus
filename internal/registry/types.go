@@ -11,6 +11,8 @@ type RecordTimestamps struct {
 	UpdatedAt time.Time `toml:"-" yaml:"-" json:"-"`
 }
 
+func (t RecordTimestamps) lastUpdated() time.Time { return t.UpdatedAt }
+
 // Message is a single {role, content} entry used by Identity's injected
 // messages and Impression's message sequence.
 type Message struct {

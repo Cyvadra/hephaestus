@@ -101,6 +101,33 @@ export default function ConfigurationForm({ kind, value, errors, isNew, catalog 
         <Section title={t('configuration.form.workflows')} description={t('configuration.form.workflowDescription')}><Field label={t('configuration.form.workflowBindings')} wide><WorkflowBindings values={job.workflows} suggestions={catalog.workflows} projects={projects} onChange={workflows => set({ ...job, workflows })} onNotify={onNotify} /></Field></Section>
       </>
     }
+    case 'llm-providers': {
+      const provider = value as ConfigurationByKind['llm-providers']
+      const anthropic = provider.protocol === 'anthropic'
+      const setProtocol = (protocol: typeof provider.protocol) => set({ ...provider, protocol, ...(protocol === 'anthropic' ? {} : { workspace: '', models: [] }), ...(protocol === 'deepseek' ? {} : { default_model: '' }) })
+      return <>
+        <Section title={t('configuration.form.basic')} description={t('configuration.form.providerDescription')}>{name}<Field label={t('configuration.form.enabledStatus')} hint={t('configuration.form.providerEnabledHint')}><Toggle id="provider-enabled" checked={provider.enabled} onChange={enabled => set({ ...provider, enabled })} /></Field><Field label={t('configuration.form.description')} htmlFor="provider-description" wide><TextInput id="provider-description" value={provider.description} onChange={description => set({ ...provider, description })} /></Field></Section>
+        <Section title={t('configuration.form.connection')}>
+          <Field label={t('configuration.form.protocol')} htmlFor="provider-protocol"><select id="provider-protocol" value={provider.protocol} onChange={event => setProtocol(event.target.value as typeof provider.protocol)}><option value="anthropic">Anthropic Messages</option><option value="openai">OpenAI-compatible</option><option value="deepseek">DeepSeek</option></select></Field>
+          <Field label={t('configuration.form.apiKeyEnv')} htmlFor="provider-api-key-env" hint={t('configuration.form.apiKeyEnvHint')} error={errors.apiKeyEnv}><TextInput id="provider-api-key-env" value={provider.api_key_env} onChange={api_key_env => set({ ...provider, api_key_env })} placeholder="HEPHAESTUS_..._API_KEY" /></Field>
+          <Field label={t('configuration.form.baseURL')} htmlFor="provider-base-url" wide hint={t(`configuration.form.baseURLHints.${provider.protocol}`)} error={errors.baseURL}><TextInput id="provider-base-url" value={provider.base_url} onChange={base_url => set({ ...provider, base_url })} placeholder={{ anthropic: 'https://api.anthropic.com', openai: 'http://127.0.0.1:8080/v1', deepseek: 'https://api.deepseek.com' }[provider.protocol]} /></Field>
+          {provider.protocol === 'deepseek' && <Field label={t('configuration.form.defaultModel')} htmlFor="provider-default-model" hint={t('configuration.form.providerDefaultModelHint')}><TextInput id="provider-default-model" value={provider.default_model} onChange={default_model => set({ ...provider, default_model })} placeholder="deepseek-flash" /></Field>}
+          {anthropic && <Field label="Workspace" htmlFor="provider-workspace" hint={t('configuration.form.workspaceHint')}><TextInput id="provider-workspace" value={provider.workspace} onChange={workspace => set({ ...provider, workspace })} /></Field>}
+          {anthropic && <Field label={t('configuration.form.models')} wide hint={t('configuration.form.providerModelsHint')}><TagsInput values={provider.models} onChange={models => set({ ...provider, models })} /></Field>}
+        </Section>
+      </>
+    }
+    case 'claude-code-profiles': {
+      const profile = value as ConfigurationByKind['claude-code-profiles']
+      return <>
+        <Section title={t('configuration.form.basic')} description={t('configuration.form.profileDescription')}>{name}<Field label={t('configuration.form.defaultProfile')} hint={t('configuration.form.defaultProfileHint')}><Toggle id="profile-default" checked={profile.is_default} onChange={is_default => set({ ...profile, is_default })} /></Field><Field label={t('configuration.form.description')} htmlFor="profile-description" hint={t('configuration.form.profileDescriptionHint')} wide><TextInput id="profile-description" value={profile.description} onChange={description => set({ ...profile, description })} /></Field></Section>
+        <Section title={t('configuration.form.connection')}>
+          <Field label={t('configuration.form.settingsPath')} htmlFor="profile-settings-path" wide hint={t('configuration.form.settingsPathHint')}><TextInput id="profile-settings-path" value={profile.settings_path} onChange={settings_path => set({ ...profile, settings_path })} placeholder="~/.claude/profiles/work.json" /></Field>
+          <Field label={t('configuration.form.defaultModel')} htmlFor="profile-default-model" hint={t('configuration.form.defaultModelHint')} error={errors.defaultModel}><TextInput id="profile-default-model" value={profile.default_model} onChange={default_model => set({ ...profile, default_model })} /></Field>
+          <Field label={t('configuration.form.models')} wide hint={t('configuration.form.profileModelsHint')}><TagsInput values={profile.models} onChange={models => set({ ...profile, models })} /></Field>
+        </Section>
+      </>
+    }
     case 'constants': {
       const constant = value as ConfigurationByKind['constants']
       return <Section title={t('configuration.form.constant')} description={t('configuration.form.constantDescription')}>{name}<Field label={t('configuration.form.value')} htmlFor="constant-value" wide><TextArea id="constant-value" value={constant.value} onChange={constantValue => set({ ...constant, value: constantValue })} /></Field></Section>

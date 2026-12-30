@@ -1,15 +1,7 @@
 import { matchPath } from 'react-router-dom'
-import type { ConfigurationKind } from '../api/types'
+import { CONFIGURATION_KINDS, type ConfigurationKind } from '../api/types'
 
-const configurationKinds = new Set<ConfigurationKind>([
-  'identities',
-  'impressions',
-  'tool-groups',
-  'concierges',
-  'workflows',
-  'jobs',
-  'constants',
-])
+const configurationKinds = new Set<ConfigurationKind>(CONFIGURATION_KINDS)
 
 export const routes = {
   chatNew: (project: string) => `/${encodeURIComponent(project)}/new`,
