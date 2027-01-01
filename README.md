@@ -207,9 +207,11 @@ Hover a user message to use **Summarize up to here** (continue in a new session 
 | `/tasks`, `/tasks stop <id>` | List the current Session's background tool calls, or stop one. |
 | `/list <kind>`, `/detail <kind> <id>` | Browse configuration, sessions, Projects, Workflows, and Jobs. |
 | `/switch` | Switch Identity, Concierge, Project, or to another Session. |
-| `/activate`, `/deactivate` | Toggle the current Session's Impressions, Tool Groups, or non-fixed Plugins. |
-| `/clear [true\|false]` | Start a new session from the current Session's settings. |
-| `/new [true\|false]` | Start a new session from the source Concierge's current settings. |
+| `/activate`, `/deactivate` (aliases `/enable`, `/disable`) | Toggle the current Session's Impressions, Tool Groups, or non-fixed Plugins. |
+| `/clear [true\|false]` | Start a new session with the source Concierge's current default settings; `true` archives the current Session. |
+| `/new [concierge\|project]` | Start a new session with the current Session's settings. Naming a Concierge uses its defaults in the current Project; naming a Project keeps the current Concierge and settings. Concierges are matched first, by name, nickname, or `#n` from `/list`. |
+| `/fork` | Copy the conversation, up to its last completed reply, into a new session and switch to it. |
+| `/cd` | Return to the chat's previous session; repeat to toggle. External channels only. |
 | `/stop` | Request that the current run stop. |
 | `/steer [normal\|aggressive] <text>` | Add an instruction to a running task; `/steer cancel` withdraws one not yet delivered. |
 | `/edit [n] <text>` | Edit the `n`-th most recent user message and resend it, keeping the original as a branch; `n` defaults to 1. |
@@ -419,7 +421,7 @@ Set `HEPHAESTUS_QQ_APP_ID` and `HEPHAESTUS_QQ_APP_SECRET` to enable the QQ C2C C
 
 Each QQ conversation processes messages serially and is bound to a persistent Session; the first message creates a Session from the default Concierge. While a turn is running, commands that control it or only read (`/stop`, `/steer`, `/tasks`, `/interact`, `/goal`, `/btw`, `/status`, `/help`, `/ping`, `/list`, `/detail`, `/last`, `/replay`) are answered immediately; ordinary messages and all other commands wait for it to end. After a queued `/new`, `/clear`, or `/switch`, commands that depend on the Session (such as `/goal` and `/status`) wait for it too. Up to 16 messages can wait; further ones are rejected with a notice. `/new`, `/clear`, and Session switching update the binding. External Channels wait for the complete reply rather than forwarding model deltas; attachments are copied into the Session's Project, and files delivered by the agent can be sent back to QQ.
 
-Permission requests are sent as separate prompts, and the next QQ reply is taken as the decision. `/new`, `/clear`, and `/switch` deny the request and then run; other slash commands do not answer it. Only a reply that is exactly `确认`, `yes`, `y`, or `1` (case-insensitive) approves; any other reply denies. **A request left unanswered for 30 seconds is approved automatically.** Replying `全部同意` or `approve all` enables auto-approval for the bound Session; `取消自动授权` or `cancel automatic approval` turns it off.
+Permission requests are sent as separate prompts, and the next QQ reply is taken as the decision. `/new`, `/clear`, `/fork`, `/switch`, and `/cd` deny the request and then run; other slash commands do not answer it. Only a reply that is exactly `确认`, `yes`, `y`, or `1` (case-insensitive) approves; any other reply denies. **A request left unanswered for 30 seconds is approved automatically.** Replying `全部同意` or `approve all` enables auto-approval for the bound Session; `取消自动授权` or `cancel automatic approval` turns it off.
 
 Turns that start automatically after a turn sent from QQ (goal continuations, background subagent and tool completions, and leftover steering) also send their replies, files, questions, and permission requests to that chat while it stays bound to the Session. Their permission requests are also approved automatically after 30 seconds, even if you are away. This is a deliberate trade-off of convenience over security; use tool groups to limit what such a Session can do. Automatic turns that follow a web turn stay in the web UI.
 

@@ -202,7 +202,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   const [goal, setGoal] = useState<SessionGoal | null>(null)
   const [editingMessageId, setEditingMessageId] = useState<number | null>(null)
   const [forking, setForking] = useState(false)
-  const [commandResponse, setCommandResponse] = useState<string | null>(null)
+  const [commandResponse, setCommandResponse] = useState<{ sessionId: number; text: string } | null>(null)
   const [summaryResult, setSummaryResult] = useState<SummaryResult | null>(null)
   const [replayedMessages, setReplayedMessages] = useState<ReplayedMessage[]>([])
   const [commandHelp, setCommandHelp] = useState<string | null>(null)
@@ -406,10 +406,13 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
 
   const showCommandOutcome = useCallback((data: SendMessageResponse, targetSessionId: number) => {
     if (data.session_target && data.draft) composerDrafts.giveBack(draftKey(data.session_target.id, null), draftFromMessage(data.draft))
+    // A command may have changed the stored options, such as /switch identity,
+    // so the next history load reads them again.
+    if (data.command_response) optionsOwnerRef.current = null
     if (data.summary) {
       setSummaryResult({ sessionId: data.session_target?.id ?? targetSessionId, outcome: data.command_response ?? '', text: data.summary })
       setStuck(true)
-    } else if (data.command_response) setCommandResponse(data.command_response)
+    } else if (data.command_response) setCommandResponse({ sessionId: data.session_target?.id ?? targetSessionId, text: data.command_response })
   }, [setStuck])
 
   // Swaps the streamed reply for the stored one in a single commit: clearing
@@ -453,7 +456,8 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
       })
     }
     setRegeneratingMessageId(null)
-    setCommandResponse(null)
+    // A command that switches session reports the status of the new one there.
+    setCommandResponse(response => response?.sessionId === resolvedSessionId ? response : null)
     setReplayedMessages([])
     setError(null)
     setUploadWarnings([])
@@ -1642,8 +1646,8 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         {summaryResult && summaryResult.sessionId === resolvedSessionId && (
           <SummaryResultCard result={summaryResult} onDismiss={() => setSummaryResult(null)} />
         )}
-        {commandResponse && (
-          <div className="command-block">{commandResponse}</div>
+        {commandResponse && commandResponse.sessionId === resolvedSessionId && (
+          <div className="command-block">{commandResponse.text}</div>
         )}
         {replayedMessages.map((message, index) => (
           <div className={`message-row ${message.role} replayed-message`} key={`${message.role}-${index}`}>

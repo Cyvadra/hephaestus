@@ -83,9 +83,12 @@ Plugin 的失败或超时不会中断正常会话；平台会跳过该次执行�
 - `/btw <问题>`：基于截至上一条已完成助手消息的上下文临时追问；问答均不保存、不使用工具，可在主任务运行时并行。
 - `/list`、`/detail`：浏览身份、印象、工具组、插件、Concierge、会话、Project、Workflow 和 Job。
 - `/switch`：切换 Identity、Concierge、Project 或打开另一个会话。
-- `/activate`、`/deactivate`：调整当前会话启用的 Impression、Tool Group 或非固定 Plugin。
-- `/clear [true|false]`：基于当前会话设置创建并切换到新会话。`archive` 默认为 `false`；传入 `true` 时归档当前会话。
-- `/new [true|false]`：从当前会话的源 Concierge 创建并切换到新会话。`archive` 默认为 `false`；传入 `true` 时归档当前会话。
+- `/activate`、`/deactivate`（别名 `/enable`、`/disable`）：调整当前会话启用的 Impression、Tool Group 或非固定 Plugin。
+- `/clear [true|false]`：以源 Concierge 当前的默认设置创建并切换到新会话。`archive` 默认为 `false`；传入 `true` 时归档当前会话。
+- `/new [concierge|project]`：沿用当前会话设置创建并切换到新会话。指定 Concierge 时，在当前 Project 使用其默认设置；指定 Project 时，沿用当前 Concierge 与设置。优先匹配 Concierge，可用名称、昵称或 `/list` 中的 `#序号`。
+- `/fork`：将截至最后一条已完成回复的对话复制为新会话并切换过去，原会话不变。
+- `/cd`：返回该外部聊天的上一个会话，重复执行可来回切换；网页端不可用。
+- 以上命令与 `/switch session` 都会返回所切换到的会话的 `/status` 信息。
 - `/interact approve|deny`：回应等待中的敏感操作确认。
 - `/interact auto-approve`：为当前 Session 开启自动授权（保存在数据库中，重启后仍有效）；若已有等待中的请求，会立即同意该请求。
 - `/interact cancel-auto-approve`：关闭当前 Session 的自动授权。
@@ -136,7 +139,7 @@ Job 与 Workflow 都支持查看历史运行记录和取消正在运行的任务
 
 可选的 QQ 通道可以把单个外部聊天连接到持久 Session。每个外部聊天按顺序处理消息，避免同一对话中的请求相互穿插；任务运行期间，`/status`、`/btw`、`/stop` 等只读或控制类命令仍会立即响应。附件会复制到绑定 Session 所属 Project，助手生成的文件也可以回传给支持文件发送的通道。
 
-外部聊天可使用与网页相同的斜杠命令。`/new`、`/clear` 或会话切换会更新该外部聊天绑定的目标会话。删除 Session 时，其外部通道绑定会一并移除；下一条外部消息会重新建立可用会话。
+外部聊天可使用与网页相同的斜杠命令。`/new`、`/clear`、`/fork`、`/cd` 或会话切换会更新该外部聊天绑定的目标会话。删除 Session 时，其外部通道绑定会一并移除；下一条外部消息会重新建立可用会话。
 
 ## 运行可见性与恢复
 

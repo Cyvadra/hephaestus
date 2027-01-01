@@ -194,9 +194,11 @@ http://127.0.0.1:5173
 | `/tasks`、`/tasks stop <id>` | 列出当前 Session 的后台工具调用，或停止其中一个。 |
 | `/list <kind>`、`/detail <kind> <id>` | 浏览配置、会话、Project、Workflow 与 Job。 |
 | `/switch` | 切换 Identity、Concierge、Project 或其他 Session。 |
-| `/activate`、`/deactivate` | 调整当前 Session 的 Impression、Tool Group 或非固定 Plugin。 |
-| `/clear [true|false]` | 基于当前 Session 设置新建会话。 |
-| `/new [true|false]` | 从源 Concierge 当前设置新建会话。 |
+| `/activate`、`/deactivate`（别名 `/enable`、`/disable`） | 调整当前 Session 的 Impression、Tool Group 或非固定 Plugin。 |
+| `/clear [true|false]` | 以源 Concierge 当前的默认设置新建会话；`true` 同时归档当前会话。 |
+| `/new [concierge\|project]` | 沿用当前 Session 设置新建会话。指定 Concierge 时，在当前 Project 使用其默认设置；指定 Project 时，沿用当前 Concierge 与设置。优先匹配 Concierge，可用名称、昵称或 `/list` 中的 `#序号`。 |
+| `/fork` | 将截至最后一条已完成回复的对话复制为新会话，并切换过去。 |
+| `/cd` | 返回该聊天的上一个会话，重复执行可来回切换；仅限外部 Channel。 |
 | `/stop` | 请求停止当前运行。 |
 | `/steer [normal\|aggressive] <text>` | 向运行中的任务追加指令；`/steer cancel` 撤回尚未送达的指令。 |
 | `/edit [n] <text>` | 编辑倒数第 `n` 条用户消息并重新发送，原记录保留为分支；`n` 默认为 1。 |
@@ -414,7 +416,7 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 
 每个 QQ 会话会串行处理消息并绑定一个持久 Session；首次消息从默认 Concierge 创建 Session。任务运行期间，控制任务或只读的命令（`/stop`、`/steer`、`/tasks`、`/interact`、`/goal`、`/btw`、`/status`、`/help`、`/ping`、`/list`、`/detail`、`/last`、`/replay`）会立即响应；普通消息与其他命令则等待任务结束。若已有 `/new`、`/clear` 或 `/switch` 在排队，之后发送的依赖 Session 的命令（如 `/goal`、`/status`）也会等待其完成。最多可有 16 条消息排队，超出时会提示并拒收。`/new`、`/clear` 和 Session 切换会更新该绑定。外部 Channel 等待完整回复而不转发模型增量；附件会复制到 Session 的 Project，Agent 交付的文件也可回传到 QQ。
 
-权限请求作为独立提示发送，下一条 QQ 回复将作为决定。`/new`、`/clear` 与 `/switch` 会拒绝请求，随后执行；其他斜杠命令不会答复请求。只有恰好为 `确认`、`yes`、`y` 或 `1`（不区分大小写）的回复会批准请求，其他回复一律拒绝。**30 秒内未答复的请求会被自动批准。** 回复 `全部同意` 或 `approve all` 会为绑定的 Session 开启自动授权，回复 `取消自动授权` 或 `cancel automatic approval` 将其关闭。
+权限请求作为独立提示发送，下一条 QQ 回复将作为决定。`/new`、`/clear`、`/fork`、`/switch` 与 `/cd` 会拒绝请求，随后执行；其他斜杠命令不会答复请求。只有恰好为 `确认`、`yes`、`y` 或 `1`（不区分大小写）的回复会批准请求，其他回复一律拒绝。**30 秒内未答复的请求会被自动批准。** 回复 `全部同意` 或 `approve all` 会为绑定的 Session 开启自动授权，回复 `取消自动授权` 或 `cancel automatic approval` 将其关闭。
 
 由 QQ 消息引发的后续自动轮次（目标续跑、后台子 Agent 与工具完成通知、未送达的转向指令）也会把回复、文件、提问与权限请求发送到该 QQ 会话，前提是它仍绑定同一 Session。这些轮次的权限请求同样会在 30 秒未答复后自动批准，即使你不在场。这是有意的取舍：便利优先于安全；如需限制此类 Session 的能力，请通过工具组控制。由网页轮次引发的自动轮次只在网页界面中显示。
 

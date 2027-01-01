@@ -11,6 +11,9 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 - 「配置管理」新增「系统设置」分组，保存后无需重启即可生效：
   - **Claude Code Profile**：可配置多个 settings 文件与模型组合并指定默认项；`claude_code_run` 新增 `profile` 参数，`claude_code_models` 会列出可用 Profile。会话固定使用创建时的 settings 文件与模型，重启后恢复时也不变；未使用 Profile 的会话跟随 `.env`。
   - **模型服务**：可配置多个模型服务，每种协议（DeepSeek、OpenAI-compatible、Anthropic）启用一个，启用后替代 `.env` 中同协议的设置；进行中的请求不受影响。密钥仍保存在 `.env`，配置中只填写变量名。
+- `/fork`：将截至最后一条已完成回复的对话复制为新会话并切换过去。
+- `/cd`：在外部 Channel 中返回上一个会话，重复执行可来回切换。
+- `/enable`、`/disable`：`/activate`、`/deactivate` 的别名。
 - 后台工具调用：`shell`、`claude_code_run` 与 `claude_code_continue` 支持 `async: true`，立即返回任务 ID，完成后自动把结果送回会话并唤醒空闲会话；新增 `tool_task` 工具用于查看、等待与停止任务。需要输入而暂停的后台命令以 `awaiting_input` 状态通知。用 `/tasks` 或 `GET /sessions/{id}/tool-tasks`、`POST /sessions/{id}/tool-tasks/{taskID}/cancel` 可直接查看与停止任务。其他工具实现 `AsyncCapable` 即可接入。
 - `/goal <条件>`：持续工作直到条件满足。每轮结束后由评估器依据对话判断，未达成则自动继续，最多 5 轮后暂停等待用户消息；输入框上方显示目标状态。
 - 由外部 Channel 消息引发的自动轮次（目标续跑、后台完成通知、未送达的转向指令）现会将回复、文件、提问与权限请求发回原会话；其权限请求与普通轮次一样，30 秒未答复即自动批准。
@@ -51,6 +54,8 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 
 ### Changed
 
+- **`/new` 与 `/clear` 的含义调整（不兼容）**：`/new` 沿用当前会话设置（含思考强度与「联网」），参数改为 `[concierge|project]`，不再支持归档；`/clear [true|false]` 改用 Concierge 的默认设置。
+- `/new`、`/clear`、`/fork`、`/cd` 与 `/switch session` 均返回目标会话的 `/status` 信息，网页端切换后也会显示。
 - Agent 回复期间也可从已完成的回复创建会话分支，包括最新一条；原会话继续在后台运行。
 - 可被「系统设置」覆盖的环境变量统一改用 `HEPHAESTUS_DEFAULT_` 前缀：`DEEPSEEK_API_KEY`、`LOCAL_MODEL_*`、`ANTHROPIC_*` 与 `CLAUDE_CODE_{MODEL,MODELS,SETTINGS}`。旧名称仍可用，启动时会打印提示。
 - 后台完成通知自动开启的轮次不再限制为连续 3 次，可用 `HEPHAESTUS_MAX_AUTO_RESUMES` 设置上限；连续 3 次失败或被取消时仍会暂停。
@@ -75,7 +80,12 @@ v0.3.3 及更早版本的完整记录见 git tag 与提交历史。
 
 ### Fixed
 
-- 外部 Channel 在 Agent 回复期间会立即响应 `/status`、`/help`、`/ping`、`/list`、`/detail`、`/last`、`/replay` 与 `/goal`，不再等到当前任务结束；等待授权或提问时发送的斜杠命令不再被当作拒绝或答案，但 `/new`、`/clear` 与 `/switch` 仍会拒绝待处理的授权请求。排队消息过多时会直接提示，不再阻塞后续命令。
+- 创建会话分支时一并复制压缩摘要，不再把全部历史重新发送给模型。
+- `/switch identity`、`/switch concierge` 现会同步更新思考强度。
+- `/detail` 查询不存在的配置时报错，不再返回空对象；`/activate` 的列表允许逗号后有空格。
+- 外部 Channel 中，紧跟在排队的 `/activate`、`/deactivate` 之后的 `/status` 与 `/list` 会等待其生效。
+- `POST /sessions/{id}/messages` 与 multipart 消息不再忽略 `/edit`。
+- 外部 Channel 在 Agent 回复期间会立即响应 `/status`、`/help`、`/ping`、`/list`、`/detail`、`/last`、`/replay` 与 `/goal`，不再等到当前任务结束；等待授权或提问时发送的斜杠命令不再被当作拒绝或答案，但 `/new`、`/clear`、`/fork`、`/switch` 与 `/cd` 仍会拒绝待处理的授权请求。排队消息过多时会直接提示，不再阻塞后续命令。
 - 选择、拖放或粘贴的附件超出大小或数量限制时，输入框内会显示原因，不再静默忽略；移除后可再次选择同一文件。
 - 模型流在返回任何数据前触发空闲超时时自动重试（次数同 `HEPHAESTUS_LLM_MAX_RETRIES`），不再直接使对话或子 Agent 失败。
 - **模型请求遇到临时网络错误即整轮失败**：建立连接或等待响应头期间遇到连接重置、TLS 握手超时等临时传输错误，或可重试的 HTTP 状态码（429、500、503、529）时，现按 `ds4` 的退避重试机制重试，默认重试 2 次（`HEPHAESTUS_LLM_MAX_RETRIES`，设为 `0` 关闭）；已开始输出的流不会重试。

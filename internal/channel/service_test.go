@@ -6,11 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Cyvadra/hephaestus/internal/command"
 	"github.com/Cyvadra/hephaestus/internal/interaction"
+	"github.com/Cyvadra/hephaestus/internal/notify"
 	"github.com/Cyvadra/hephaestus/internal/project"
 	"github.com/Cyvadra/hephaestus/internal/registry"
 	"github.com/Cyvadra/hephaestus/internal/session"
@@ -427,7 +429,7 @@ func inbound(text string, attachments ...channels.Attachment) channels.InboundMe
 }
 
 func TestSessionChangeDeniesPendingPermission(t *testing.T) {
-	for _, text := range []string{"/new", "/clear", "/switch session 1"} {
+	for _, text := range []string{"/new", "/clear", "/fork", "/cd", "/switch session 1"} {
 		t.Run(text, func(t *testing.T) {
 			manager := interaction.NewManager()
 			service, external := newBusyChat(t, nil, manager)
@@ -465,7 +467,7 @@ func TestCommandsFollowQueuedSessionChange(t *testing.T) {
 	if queued := len(service.queues[key]); queued != 3 || goals.stored != "" {
 		t.Fatalf("queued %d, stored goal %q; want 3 and none", queued, goals.stored)
 	}
-	service.finishSessionChange(key)
+	service.finishChange(service.sessionChanges, key)
 	service.handleInbound(context.Background(), inbound("/goal tests pass"))
 	receive(t, external)
 	if goals.stored != "tests pass" {
@@ -541,6 +543,80 @@ func TestReadOnlyCommandsKeepOrder(t *testing.T) {
 	for i := range 20 {
 		if got := receive(t, external); (got == "pong") != (i%2 == 1) {
 			t.Fatalf("reply %d = %q, out of order", i, got)
+		}
+	}
+}
+
+func TestStatusFollowsQueuedActivate(t *testing.T) {
+	commands := command.NewService(nil, nil, nil, nil, nil, nil, nil, nil)
+	service, external := newBusyChat(t, commands, interaction.NewManager())
+	key := bindingKey("test", "chat")
+	for _, text := range []string{"/enable plugin x", "/status", "/ping"} {
+		service.handleInbound(context.Background(), inbound(text))
+	}
+	if got := receive(t, external); got != "pong" {
+		t.Fatalf("reply = %q, want only /ping answered", got)
+	}
+	if queued := len(service.queues[key]); queued != 2 {
+		t.Fatalf("queued %d, want /enable and /status", queued)
+	}
+	service.finishChange(service.settingsChanges, key)
+	if len(service.settingsChanges) != 0 {
+		t.Fatal("the finished change is still counted")
+	}
+}
+
+func TestBindingRemembersPreviousSession(t *testing.T) {
+	service, _ := newBusyChat(t, nil, nil)
+	previous := func(want uint) {
+		t.Helper()
+		if got, err := service.previousSession("test", "chat"); err != nil || got != want {
+			t.Fatalf("previous = %d, %v; want %d", got, err, want)
+		}
+	}
+	previous(0)
+	for _, step := range []struct{ bind, previous uint }{{7, 0}, {8, 7}, {8, 7}, {7, 8}} {
+		if err := service.saveBinding("test", "chat", step.bind); err != nil {
+			t.Fatal(err)
+		}
+		previous(step.previous)
+		if id, err := service.boundSession("test", "chat"); err != nil || id != step.bind {
+			t.Fatalf("bound = %d, %v; want %d", id, err, step.bind)
+		}
+	}
+}
+
+func TestCdTogglesSessions(t *testing.T) {
+	service, external := newBusyChat(t, nil, nil)
+	if err := service.db.AutoMigrate(&store.Session{}, &store.Project{}, &store.ChatMessage{}); err != nil {
+		t.Fatal(err)
+	}
+	projects, err := project.New(service.db, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := projects.Create("p", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []uint{7, 8} {
+		if err := service.db.Create(&store.Session{ID: id, ProjectID: bound.ID}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	service.sessions, service.projects = session.New(service.db), projects
+	service.commands = command.NewService(registry.NewStore(&registry.Registry{}), nil, nil, service.sessions, notify.New(""), service.db, projects, nil)
+	service.process(context.Background(), inbound("/cd"))
+	if got := receive(t, external); !strings.Contains(got, "no previous session") {
+		t.Fatalf("first /cd = %q", got)
+	}
+	if err := service.saveBinding("test", "chat", 8); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"session: 7 ", "session: 8 "} {
+		service.process(context.Background(), inbound("/cd"))
+		if got := receive(t, external); !strings.HasPrefix(got, want) {
+			t.Fatalf("/cd = %q, want status of %q", got, want)
 		}
 	}
 }

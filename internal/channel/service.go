@@ -46,7 +46,7 @@ const (
 	automaticApprovalEnableSessionEnglish = "allow all operations in this session"
 	automaticApprovalCancelEnglish        = "cancel automatic approval"
 
-	approvalPrompt                    = "\nReply \"确认\" or \"yes\" to approve; any other reply denies, including /new, /clear and /switch. Other slash commands do not answer this request. Approval is automatic after the timeout."
+	approvalPrompt                    = "\nReply \"确认\" or \"yes\" to approve; any other reply denies, including /new, /clear, /fork, /switch and /cd. Other slash commands do not answer this request. Approval is automatic after the timeout."
 	automaticApprovalPrompt           = "\nReply \"全部同意\" or \"approve all\" to allow later operations in this session; reply \"取消自动授权\" or \"cancel automatic approval\" to turn this off."
 	automaticApprovalEnabledResponse  = "已允许当前会话中的后续操作。\nAutomatic approval is enabled for this session."
 	automaticApprovalDisabledResponse = "已取消当前会话的自动授权。\nAutomatic approval is disabled for this session."
@@ -76,6 +76,9 @@ type Service struct {
 	// sessionChanges counts each chat's session-changing commands that are
 	// queued or running. Commands sent after one must see its outcome.
 	sessionChanges map[string]int
+	// settingsChanges is the same for commands that only change settings.
+	// Commands that report settings must see their outcome.
+	settingsChanges map[string]int
 	// readOnly holds each chat's waiting read-only commands. A key is present
 	// while a goroutine is draining it.
 	readOnly map[string][]channels.InboundMessage
@@ -104,7 +107,7 @@ func New(db *gorm.DB, registries *registry.Store, sessions *session.Service, pip
 		channels:            configured, timeout: defaultApprovalTimeout,
 		textImageWait: defaultTextImageWait, imageTextWait: 30 * time.Second,
 		queues: map[string]chan channels.InboundMessage{}, pending: map[string]pendingInteraction{},
-		sessionChanges: map[string]int{}, readOnly: map[string][]channels.InboundMessage{},
+		sessionChanges: map[string]int{}, settingsChanges: map[string]int{}, readOnly: map[string][]channels.InboundMessage{},
 	}
 }
 
@@ -174,7 +177,7 @@ func (s *Service) handleInbound(ctx context.Context, message channels.InboundMes
 		}
 	}
 	s.mu.Lock()
-	if s.sessionChanges[key] > 0 && dependsOnSession(message.Content) {
+	if s.sessionChanges[key] > 0 && dependsOnSession(message.Content) || s.settingsChanges[key] > 0 && reportsSettings(message.Content) {
 		s.mu.Unlock()
 		s.enqueue(ctx, message)
 		return
@@ -279,6 +282,8 @@ func (s *Service) enqueue(ctx context.Context, message channels.InboundMessage) 
 		accepted = true
 		if isSessionChangeCommand(message.Content) {
 			s.sessionChanges[key]++
+		} else if isSettingsChangeCommand(message.Content) {
+			s.settingsChanges[key]++
 		}
 	default:
 	}
@@ -341,7 +346,21 @@ func isReadOnlyCommand(text string) bool {
 // session or replace the settings of the current one.
 func isSessionChangeCommand(text string) bool {
 	fields := strings.Fields(text)
-	return len(fields) > 0 && slices.Contains([]string{"/new", "/clear", "/switch"}, fields[0])
+	return len(fields) > 0 && slices.Contains([]string{"/new", "/clear", "/fork", "/switch", "/cd"}, fields[0])
+}
+
+// isSettingsChangeCommand reports whether text changes the settings of the
+// current session without abandoning it.
+func isSettingsChangeCommand(text string) bool {
+	fields := strings.Fields(text)
+	return len(fields) > 0 && slices.Contains([]string{"/activate", "/deactivate", "/enable", "/disable"}, fields[0])
+}
+
+// reportsSettings reports whether text is a command that shows the settings of
+// the current session.
+func reportsSettings(text string) bool {
+	fields := strings.Fields(text)
+	return len(fields) > 0 && slices.Contains([]string{"/status", "/list"}, fields[0])
 }
 
 // dependsOnSession reports whether text is a priority command whose outcome
@@ -483,16 +502,20 @@ func (s *Service) runStack(ctx context.Context, queue <-chan channels.InboundMes
 		}
 		s.process(ctx, message)
 		if isSessionChangeCommand(message.Content) {
-			s.finishSessionChange(bindingKey(message.Channel, message.ChatID))
+			s.finishChange(s.sessionChanges, bindingKey(message.Channel, message.ChatID))
+		} else if isSettingsChangeCommand(message.Content) {
+			s.finishChange(s.settingsChanges, bindingKey(message.Channel, message.ChatID))
 		}
 	}
 }
 
-func (s *Service) finishSessionChange(key string) {
+// finishChange removes one finished command from changes, which is either
+// sessionChanges or settingsChanges.
+func (s *Service) finishChange(changes map[string]int, key string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.sessionChanges[key]--; s.sessionChanges[key] <= 0 {
-		delete(s.sessionChanges, key)
+	if changes[key]--; changes[key] <= 0 {
+		delete(changes, key)
 	}
 }
 
@@ -578,6 +601,12 @@ func (s *Service) process(ctx context.Context, message channels.InboundMessage) 
 				s.beginQuestions(ctx, external, message, event.Request)
 			}
 		})
+		previousID, err := s.previousSession(message.Channel, message.ChatID)
+		if err != nil {
+			_ = external.Send(ctx, channels.OutboundMessage{ChatID: message.ChatID, Content: err.Error()})
+			return
+		}
+		commandCtx = command.WithPreviousSession(commandCtx, previousID)
 		result, executeErr := s.commands.ExecuteResultContext(commandCtx, sessionID, text)
 		if executeErr == nil && result.Edit != nil {
 			text = result.Edit.Text
@@ -842,11 +871,30 @@ func (s *Service) boundSession(channelName, chatID string) (uint, error) {
 	return created.ID, nil
 }
 
+// saveBinding shows sessionID in the chat and, when that changes its session,
+// records the one it replaces for /cd.
 func (s *Service) saveBinding(channelName, chatID string, sessionID uint) error {
 	return s.db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "channel"}, {Name: "chat_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"session_id", "updated_at"}),
+		Columns: []clause.Column{{Name: "channel"}, {Name: "chat_id"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"previous_session_id": gorm.Expr("CASE WHEN channel_bindings.session_id <> excluded.session_id THEN channel_bindings.session_id ELSE channel_bindings.previous_session_id END"),
+			"session_id":          gorm.Expr("excluded.session_id"),
+			"updated_at":          gorm.Expr("excluded.updated_at"),
+		}),
 	}).Create(&store.ChannelBinding{Channel: channelName, ChatID: chatID, SessionID: sessionID}).Error
+}
+
+// previousSession returns the session the chat showed before its current one,
+// or zero when there is none.
+func (s *Service) previousSession(channelName, chatID string) (uint, error) {
+	var binding store.ChannelBinding
+	if err := s.db.Where("channel = ? AND chat_id = ?", channelName, chatID).Limit(1).Find(&binding).Error; err != nil {
+		return 0, fmt.Errorf("channel: load previous session: %w", err)
+	}
+	if binding.PreviousSessionID == nil {
+		return 0, nil
+	}
+	return *binding.PreviousSessionID, nil
 }
 
 func (s *Service) sendAttachments(ctx context.Context, external channels.Channel, chatID string, sessionID, messageID uint) {

@@ -250,8 +250,12 @@ var commandDefinitions = []commandDefinition{
 	{name: "switch", help: "switch settings, project, or selected session"},
 	{name: "activate", help: "enable session capabilities"},
 	{name: "deactivate", help: "disable session capabilities"},
-	{name: "clear", help: "start a fresh session with the same settings"},
-	{name: "new", help: "alias of /clear"},
+	{name: "enable", help: "alias of /activate"},
+	{name: "disable", help: "alias of /deactivate"},
+	{name: "clear", help: "start a new session with the concierge's default settings; true archives the current one"},
+	{name: "new", help: "start a new session with the current settings, in another project, or with another concierge's defaults"},
+	{name: "fork", help: "copy this conversation into a new session and switch to it"},
+	{name: "cd", help: "return to the previous session (external channels only)"},
 	{name: "last", help: "resend recent assistant messages"},
 	{name: "replay", help: "resend recent conversation rounds"},
 	{name: "edit", help: "edit and resend a previous user message (/edit [n] <text>)"},
@@ -343,14 +347,18 @@ func (s *Service) ExecuteResultContext(ctx context.Context, sessionID uint, text
 		response, err = s.detail(sessionID, args)
 	case "/switch":
 		response, target, err = s.switchTo(ctx, sessionID, args)
-	case "/activate":
+	case "/activate", "/enable":
 		response, err = s.setActive(sessionID, args, true)
-	case "/deactivate":
+	case "/deactivate", "/disable":
 		response, err = s.setActive(sessionID, args, false)
 	case "/clear":
 		response, target, err = s.clear(sessionID, args)
 	case "/new":
-		response, target, err = s.new(sessionID, args)
+		response, target, err = s.new(sessionID, strings.Join(args, " "))
+	case "/fork":
+		response, target, err = s.fork(sessionID, args)
+	case "/cd":
+		response, target, err = s.previous(ctx, args)
 	case "/last":
 		replayed, err = s.last(sessionID, args)
 	case "/replay":
@@ -491,7 +499,7 @@ func formatHelp(definitions []commandDefinition) string {
 		case "switch":
 			fmt.Fprintf(&b, "/switch <identity|concierge|project> <#id|name> - %s\n", definition.help)
 			b.WriteString("/switch session <ordinal|#session-id> - select another session\n")
-		case "activate", "deactivate":
+		case "activate", "deactivate", "enable", "disable":
 			fmt.Fprintf(&b, "/%s <impression|toolgroup|plugin> <#id[,#id...]|name[,name...]> - %s\n", definition.name, definition.help)
 		case "interact":
 			fmt.Fprintf(&b, "/interact <approve|deny|auto-approve|cancel-auto-approve> - %s\n", definition.help)
@@ -501,8 +509,12 @@ func formatHelp(definitions []commandDefinition) string {
 			fmt.Fprintf(&b, "/btw <question> - %s\n", definition.help)
 		case "tasks":
 			fmt.Fprintf(&b, "/tasks [stop <id>] - %s\n", definition.help)
-		case "clear", "new":
-			fmt.Fprintf(&b, "/%s [archive] - %s; archive defaults to false\n", definition.name, definition.help)
+		case "clear":
+			fmt.Fprintf(&b, "/clear [true|false] - %s\n", definition.help)
+		case "new":
+			fmt.Fprintf(&b, "/new [concierge|project] - %s\n", definition.help)
+		case "cd":
+			fmt.Fprintf(&b, "/cd [-] - %s\n", definition.help)
 		case "last", "replay":
 			fmt.Fprintf(&b, "/%s [count] - %s; count defaults to 1\n", definition.name, definition.help)
 		default:
@@ -583,12 +595,14 @@ var kindDescriptors = map[Kind]kindDescriptor{
 		validate: knownName(KindConcierge, func(s *Service) map[string]registry.Concierge { return s.currentRegistry().Concierges }),
 	},
 	KindWorkflow: {
-		names:  sortedNames(func(s *Service) map[string]registry.Workflow { return s.currentRegistry().Workflows }),
-		detail: func(s *Service, name string) (any, error) { return s.currentRegistry().Workflows[name], nil },
+		names:    sortedNames(func(s *Service) map[string]registry.Workflow { return s.currentRegistry().Workflows }),
+		detail:   func(s *Service, name string) (any, error) { return s.currentRegistry().Workflows[name], nil },
+		validate: knownName(KindWorkflow, func(s *Service) map[string]registry.Workflow { return s.currentRegistry().Workflows }),
 	},
 	KindJob: {
-		names:  sortedNames(func(s *Service) map[string]registry.Job { return s.currentRegistry().Jobs }),
-		detail: func(s *Service, name string) (any, error) { return s.currentRegistry().Jobs[name], nil },
+		names:    sortedNames(func(s *Service) map[string]registry.Job { return s.currentRegistry().Jobs }),
+		detail:   func(s *Service, name string) (any, error) { return s.currentRegistry().Jobs[name], nil },
+		validate: knownName(KindJob, func(s *Service) map[string]registry.Job { return s.currentRegistry().Jobs }),
 	},
 	KindSession: {
 		names: func(s *Service, sessionID uint) ([]listItem, error) {
@@ -901,6 +915,11 @@ func (s *Service) detail(sessionID uint, args []string) (string, error) {
 	if !ok || desc.detail == nil {
 		return "", fmt.Errorf("command: /detail does not support kind %q", kind)
 	}
+	if desc.validate != nil {
+		if err := desc.validate(s, name); err != nil {
+			return "", err
+		}
+	}
 	v, err := desc.detail(s, name)
 	if err != nil {
 		return "", err
@@ -935,7 +954,10 @@ func (s *Service) switchTo(ctx context.Context, sessionID uint, args []string) (
 			return "", nil, err
 		}
 		settings.Identity = name
-		if err := s.saveSettings(sess, settings); err != nil {
+		if err := s.db.Model(sess).Updates(map[string]any{
+			"settings":         datatypes.NewJSONType(settings),
+			"reasoning_effort": s.reasoningEffort(name),
+		}).Error; err != nil {
 			return "", nil, err
 		}
 		return fmt.Sprintf("Switched identity to %q.", name), nil, nil
@@ -985,6 +1007,7 @@ func (s *Service) switchTo(ctx context.Context, sessionID uint, args []string) (
 			if err := s.db.Model(sess).Updates(map[string]any{
 				"source_concierge": concierge.Name,
 				"settings":         datatypes.NewJSONType(settings),
+				"reasoning_effort": s.reasoningEffort(concierge.Identity),
 				"project_id":       boundProject.ID,
 			}).Error; err != nil {
 				return "", nil, fmt.Errorf("command: switch project: %w", err)
@@ -997,15 +1020,18 @@ func (s *Service) switchTo(ctx context.Context, sessionID uint, args []string) (
 		return fmt.Sprintf("Switched project to %q.", name), nil, nil
 
 	case KindSession:
-		targetSession, targetProject, err := s.resolveSessionTarget(sessionID, target)
+		targetID, err := s.resolveSessionID(sessionID, target)
 		if err != nil {
 			return "", nil, err
 		}
-		label := strings.TrimSpace(targetSession.Title)
-		if label == "" {
-			label = fmt.Sprintf("Session #%d", targetSession.ID)
+		targetSession, err := s.loadSession(targetID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", nil, fmt.Errorf("command: session %d not found", targetID)
 		}
-		return fmt.Sprintf("Switched to session #%d - %s.", targetSession.ID, label), &SessionTarget{ID: targetSession.ID, ProjectName: targetProject.Name}, nil
+		if err != nil {
+			return "", nil, err
+		}
+		return s.selectSession(targetSession)
 
 	default:
 		return "", nil, fmt.Errorf("command: /switch does not support kind %q", kind)
@@ -1022,19 +1048,25 @@ func firstAvailableConcierge(project store.Project, concierges map[string]regist
 }
 
 func (s *Service) setActive(sessionID uint, args []string, active bool) (string, error) {
-	if len(args) != 2 {
-		return "", fmt.Errorf("command: usage: /activate|/deactivate <impression|toolgroup|plugin> <id[,id...]>")
+	usage := errors.New("command: usage: /activate|/deactivate <impression|toolgroup|plugin> <id[,id...]>")
+	if len(args) < 2 {
+		return "", usage
 	}
 	kind := Kind(args[0])
-	ids := strings.Split(args[1], ",")
 
-	names := make([]string, 0, len(ids))
-	for _, id := range ids {
-		name, err := s.resolveName(sessionID, kind, strings.TrimSpace(id))
+	var names []string
+	for id := range strings.SplitSeq(strings.Join(args[1:], " "), ",") {
+		if id = strings.TrimSpace(id); id == "" {
+			continue
+		}
+		name, err := s.resolveName(sessionID, kind, id)
 		if err != nil {
 			return "", err
 		}
 		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return "", usage
 	}
 	for _, name := range names {
 		if err := validateKindName(s, kind, name); err != nil {
@@ -1120,6 +1152,7 @@ func parseArchiveArgument(commandName string, args []string) (bool, error) {
 	return args[0] == "true", nil
 }
 
+// clear starts a session with the current defaults of the source Concierge.
 func (s *Service) clear(sessionID uint, args []string) (string, *SessionTarget, error) {
 	archive, err := parseArchiveArgument("clear", args)
 	if err != nil {
@@ -1129,21 +1162,209 @@ func (s *Service) clear(sessionID uint, args []string) (string, *SessionTarget, 
 	if err != nil {
 		return "", nil, err
 	}
-	settings := sess.Settings.Data()
-	newSess, err := s.sessions.Replace(sess.ID, sess.SourceConcierge, settings, archive)
-	if err != nil {
-		return "", nil, err
+	concierge, ok := s.currentRegistry().Concierges[sess.SourceConcierge]
+	if !ok {
+		return "", nil, fmt.Errorf("command: source concierge %q no longer exists; use /new to keep the current settings or /new <concierge> to choose another", sess.SourceConcierge)
 	}
-	s.forgetSession(sess.ID)
-	target, err := s.sessionTarget(newSess)
-	if err != nil {
-		return "", nil, err
-	}
-	return s.replacementResponse(sess.ID, newSess.ID, archive), target, nil
+	return s.replaceSession(sess.ID, s.sessionWithDefaults(concierge, sess.ProjectID), archive)
 }
 
-func (s *Service) new(sessionID uint, args []string) (string, *SessionTarget, error) {
-	return s.clear(sessionID, args)
+// new starts a session that keeps the current settings, or uses the defaults
+// of the Concierge ref names. A ref naming a Project selects that Project.
+func (s *Service) new(sessionID uint, ref string) (string, *SessionTarget, error) {
+	sess, err := s.loadSession(sessionID)
+	if err != nil {
+		return "", nil, err
+	}
+	next := store.Session{
+		ProjectID:       sess.ProjectID,
+		SourceConcierge: sess.SourceConcierge,
+		Settings:        sess.Settings,
+		ReasoningEffort: sess.ReasoningEffort,
+		EnableWebSearch: sess.EnableWebSearch,
+	}
+	if ref != "" {
+		concierge, boundProject, err := s.resolveNewTarget(sessionID, ref)
+		if err != nil {
+			return "", nil, err
+		}
+		if concierge != nil {
+			if boundProject, err = s.projects.Get(sess.ProjectID); err != nil {
+				return "", nil, err
+			}
+			next = s.sessionWithDefaults(*concierge, sess.ProjectID)
+		}
+		next.ProjectID = boundProject.ID
+		if !s.projects.IsConciergeAvailable(*boundProject, next.SourceConcierge) {
+			available := "none"
+			if len(boundProject.AvailableConciergeList) > 0 {
+				available = strings.Join(boundProject.AvailableConciergeList, ", ")
+			}
+			return "", nil, fmt.Errorf("command: concierge %q is not available for project %q; available: %s", next.SourceConcierge, boundProject.Name, available)
+		}
+	}
+	return s.replaceSession(sess.ID, next, false)
+}
+
+// resolveNewTarget finds the Concierge ref names or, when there is none, the
+// Project. Exactly one of the results is set on success.
+func (s *Service) resolveNewTarget(sessionID uint, ref string) (*registry.Concierge, *store.Project, error) {
+	conciergeRef, projectRef := ref, ref
+	if strings.HasPrefix(ref, "#") {
+		// A reference to a list that was not shown resolves to no name.
+		conciergeRef, _ = s.resolveName(sessionID, KindConcierge, ref)
+		projectRef, _ = s.resolveName(sessionID, KindProject, ref)
+		if conciergeRef == "" && projectRef == "" {
+			return nil, nil, fmt.Errorf("command: %s is not in a list; run /list concierge or /list project first", ref)
+		}
+	}
+
+	concierges := s.currentRegistry().Concierges
+	names := slices.Sorted(maps.Keys(concierges))
+	name, err := matchName(KindConcierge, conciergeRef, names, func(name string) string { return name })
+	if err == nil && name == "" {
+		name, err = matchName(KindConcierge, conciergeRef, names, func(name string) string { return concierges[name].Nickname })
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if name != "" {
+		concierge := concierges[name]
+		return &concierge, nil, nil
+	}
+
+	projects, err := s.projects.List()
+	if err != nil {
+		return nil, nil, err
+	}
+	names = make([]string, 0, len(projects))
+	for _, p := range projects {
+		names = append(names, p.Name)
+	}
+	if name, err = matchName(KindProject, projectRef, names, func(name string) string { return name }); err != nil {
+		return nil, nil, err
+	}
+	if name == "" {
+		if ref == "true" || ref == "false" {
+			return nil, nil, fmt.Errorf("command: /new no longer takes an archive argument; use /clear %s", ref)
+		}
+		return nil, nil, fmt.Errorf("command: no concierge or project is named %q", ref)
+	}
+	return nil, &projects[slices.Index(names, name)], nil
+}
+
+// matchName returns the name whose label equals ref, ignoring case unless one
+// matches exactly. It returns "" when none does.
+func matchName(kind Kind, ref string, names []string, label func(string) string) (string, error) {
+	if ref == "" {
+		return "", nil
+	}
+	var exact, folded []string
+	for _, name := range names {
+		if label(name) == ref {
+			exact = append(exact, name)
+		}
+		if strings.EqualFold(label(name), ref) {
+			folded = append(folded, name)
+		}
+	}
+	matches := folded
+	if len(exact) > 0 {
+		matches = exact
+	}
+	switch len(matches) {
+	case 0:
+		return "", nil
+	case 1:
+		return matches[0], nil
+	default:
+		return "", fmt.Errorf("command: %q matches more than one %s: %s", ref, kind, strings.Join(matches, ", "))
+	}
+}
+
+// sessionWithDefaults returns an unsaved session with concierge's defaults.
+func (s *Service) sessionWithDefaults(concierge registry.Concierge, projectID uint) store.Session {
+	enableWebSearch := true
+	return store.Session{
+		ProjectID:       projectID,
+		SourceConcierge: concierge.Name,
+		Settings:        datatypes.NewJSONType(session.SettingsFromConcierge(concierge)),
+		ReasoningEffort: s.reasoningEffort(concierge.Identity),
+		EnableWebSearch: &enableWebSearch,
+	}
+}
+
+// reasoningEffort returns the default of the named identity.
+func (s *Service) reasoningEffort(identity string) string {
+	return s.currentRegistry().Identities[identity].ReasoningEffort
+}
+
+func (s *Service) replaceSession(sessionID uint, next store.Session, archive bool) (string, *SessionTarget, error) {
+	created, err := s.sessions.Replace(sessionID, next, archive)
+	if err != nil {
+		return "", nil, err
+	}
+	s.forgetSession(sessionID)
+	return s.selectSession(created)
+}
+
+// fork copies the active branch into a new session and selects it.
+func (s *Service) fork(sessionID uint, args []string) (string, *SessionTarget, error) {
+	if len(args) != 0 {
+		return "", nil, errors.New("command: usage: /fork")
+	}
+	created, err := s.sessions.ForkLatest(sessionID)
+	if errors.Is(err, session.ErrNothingToFork) {
+		return "", nil, errors.New("command: nothing to fork: this session has no completed reply yet")
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	return s.selectSession(created)
+}
+
+type previousSessionKey struct{}
+
+// WithPreviousSession tells /cd which session the chat showed before the
+// current one. Zero means there is none. Without it /cd is unavailable.
+func WithPreviousSession(ctx context.Context, sessionID uint) context.Context {
+	return context.WithValue(ctx, previousSessionKey{}, sessionID)
+}
+
+// previous selects the session the chat showed before the current one.
+func (s *Service) previous(ctx context.Context, args []string) (string, *SessionTarget, error) {
+	if len(args) > 1 || len(args) == 1 && args[0] != "-" {
+		return "", nil, errors.New("command: usage: /cd [-]")
+	}
+	id, ok := ctx.Value(previousSessionKey{}).(uint)
+	if !ok {
+		return "", nil, errors.New("command: /cd is only available in external channels")
+	}
+	if id == 0 {
+		return "", nil, errors.New("command: there is no previous session to return to")
+	}
+	sess, err := s.loadSession(id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil, errors.New("command: the previous session no longer exists")
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	return s.selectSession(sess)
+}
+
+// selectSession returns the target for sess with its status as the response.
+func (s *Service) selectSession(sess *store.Session) (string, *SessionTarget, error) {
+	target, err := s.sessionTarget(sess)
+	if err != nil {
+		return "", nil, err
+	}
+	response, err := s.status(sess.ID)
+	if err != nil {
+		// The session is usable, so a failed report must not block the switch.
+		response = fmt.Sprintf("Switched to session #%d.", sess.ID)
+	}
+	return response, target, nil
 }
 
 func parseHistoryCount(commandName string, args []string) (int, error) {
@@ -1155,21 +1376,9 @@ func parseHistoryCount(commandName string, args []string) (int, error) {
 	}
 	count, err := strconv.Atoi(args[0])
 	if err != nil || count < 1 || count > maxHistoryRounds {
-		return 0, fmt.Errorf("command: %s count must be a positive integer", commandName)
+		return 0, fmt.Errorf("command: %s count must be between 1 and %d", commandName, maxHistoryRounds)
 	}
 	return count, nil
-}
-
-func (s *Service) replacementResponse(previousID, nextID uint, archived bool) string {
-	response, err := s.status(nextID)
-	if err == nil {
-		return response
-	}
-	prefix := fmt.Sprintf("New session: %d", nextID)
-	if !archived {
-		return prefix + "."
-	}
-	return fmt.Sprintf("Archived session %d. %s.", previousID, prefix)
 }
 
 func (s *Service) last(sessionID uint, args []string) ([]ReplayedMessage, error) {
@@ -1269,23 +1478,8 @@ func (s *Service) saveConciergeSettings(sess *store.Session, concierge string, s
 	return s.db.Model(sess).Updates(map[string]any{
 		"source_concierge": concierge,
 		"settings":         datatypes.NewJSONType(settings),
+		"reasoning_effort": s.reasoningEffort(settings.Identity),
 	}).Error
-}
-
-func (s *Service) resolveSessionTarget(sessionID uint, ref string) (*store.Session, *store.Project, error) {
-	targetID, err := s.resolveSessionID(sessionID, ref)
-	if err != nil {
-		return nil, nil, err
-	}
-	target, err := s.loadSession(targetID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("command: session %d not found", targetID)
-	}
-	project, err := s.projects.Get(target.ProjectID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("command: load project for session %d: %w", target.ID, err)
-	}
-	return target, project, nil
 }
 
 func (s *Service) resolveSessionID(sessionID uint, ref string) (uint, error) {

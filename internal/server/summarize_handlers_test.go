@@ -125,3 +125,24 @@ func TestCompactResponseCarriesSummary(t *testing.T) {
 		t.Fatalf("status %d body %s, want %s", recorder.Code, recorder.Body.String(), want)
 	}
 }
+
+func TestPrepareMessageAppliesEdit(t *testing.T) {
+	server := newSessionTestServer(t)
+	sess := server.createTestSession(t, `{"concierge":"`+authorizationTestConcierge+`","project":"`+authorizationTestProject+`"}`)
+	saved, err := server.sessions.AppendMessages(sess.ID, nil, []store.ChatMessage{
+		{Role: "user", Content: "one"}, {Role: "assistant", Content: "1"}, {Role: "user", Content: "two"}, {Role: "assistant", Content: "2"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for body, root := range map[string]bool{`{"text":"/edit again"}`: false, `{"text":"/edit 2 again"}`: true} {
+		ctx, recorder := newRunContext(http.MethodPost, "/", body, sessionParams(sess.ID))
+		_, req, _, ok := server.prepareMessage(ctx)
+		if !ok || req.Text != "again" || req.SelectRoot != root {
+			t.Fatalf("%s: %+v, %v, body %s", body, req, ok, recorder.Body.String())
+		}
+		if !root && (req.ActiveLeafMessageID == nil || *req.ActiveLeafMessageID != saved[1].ID) {
+			t.Fatalf("%s resends from %v", body, req.ActiveLeafMessageID)
+		}
+	}
+}

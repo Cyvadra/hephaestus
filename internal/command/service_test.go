@@ -292,7 +292,7 @@ func TestSaveConciergeSettingsPersistsConciergeAndSettings(t *testing.T) {
 		t.Fatalf("create session: %v", err)
 	}
 
-	service := &Service{db: db}
+	service := &Service{db: db, registries: registry.NewStore(&registry.Registry{})}
 	wantSettings := store.SessionSettings{Identity: "Rose"}
 	if err := service.saveConciergeSettings(&sess, "rose-initial", wantSettings); err != nil {
 		t.Fatalf("save concierge settings: %v", err)

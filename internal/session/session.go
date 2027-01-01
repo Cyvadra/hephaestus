@@ -31,6 +31,7 @@ var (
 	ErrInvalidParent    = errors.New("session: parent message does not belong to session")
 	ErrMessageNotFound  = errors.New("session: message not found")
 	ErrNotAssistant     = errors.New("session: message is not an assistant message")
+	ErrNothingToFork    = errors.New("session: no completed assistant message to fork from")
 	ErrToolCallMessage  = errors.New("session: assistant messages with tool calls cannot be edited")
 	ErrMessageNotOnPath = errors.New("session: message is not on the selected active path")
 	ErrEmptyContent     = errors.New("session: message content cannot be empty")
@@ -252,6 +253,9 @@ func deleteSessionTree(tx *gorm.DB, sessionID uint) error {
 	}
 	if err := tx.Where("session_id = ?", sessionID).Delete(&store.ChannelBinding{}).Error; err != nil {
 		return fmt.Errorf("session: delete channel bindings: %w", err)
+	}
+	if err := tx.Model(&store.ChannelBinding{}).Where("previous_session_id = ?", sessionID).Update("previous_session_id", nil).Error; err != nil {
+		return fmt.Errorf("session: clear previous session of channel bindings: %w", err)
 	}
 	chatRunIDs := tx.Model(&store.ChatRun{}).Select("id").Where("session_id = ?", sessionID)
 	if err := tx.Where("run_id IN (?)", chatRunIDs).Delete(&store.ChatRunEvent{}).Error; err != nil {
@@ -598,26 +602,45 @@ func hasToolCalls(raw datatypes.JSON) bool {
 	return len(calls) > 0
 }
 
-// Replace creates a replacement session and optionally archives sessionID in
-// one transaction.
-func (s *Service) Replace(sessionID uint, sourceConcierge string, settings store.SessionSettings, archive bool) (*store.Session, error) {
-	next := &store.Session{SourceConcierge: sourceConcierge, Settings: datatypes.NewJSONType(settings), LastMessageTime: time.Now()}
+// Replace creates next as the successor of sessionID and optionally archives
+// sessionID in one transaction.
+func (s *Service) Replace(sessionID uint, next store.Session, archive bool) (*store.Session, error) {
+	next.LastMessageTime = time.Now()
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
 		var previous store.Session
 		if err := tx.First(&previous, sessionID).Error; err != nil {
 			return err
 		}
-		next.ProjectID = previous.ProjectID
 		if archive {
 			if err := tx.Model(&previous).Update("flag_archived", true).Error; err != nil {
 				return err
 			}
 		}
-		return tx.Create(next).Error
+		return tx.Create(&next).Error
 	}); err != nil {
 		return nil, fmt.Errorf("session: replace %d: %w", sessionID, err)
 	}
-	return next, nil
+	return &next, nil
+}
+
+// ForkLatest is ForkAt for the last completed assistant reply on the active
+// branch. It returns ErrNothingToFork when there is none.
+func (s *Service) ForkLatest(sessionID uint) (*store.Session, error) {
+	sess, err := s.Get(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	path, err := s.ActivePath(*sess)
+	if err != nil {
+		return nil, err
+	}
+	for _, message := range slices.Backward(path) {
+		// A reply that calls tools is not the end of its turn.
+		if message.Role == "assistant" && message.Status != store.MessageStatusIncomplete && !hasToolCalls(message.ToolCalls) {
+			return s.ForkAt(sessionID, message.ID)
+		}
+	}
+	return nil, ErrNothingToFork
 }
 
 // ForkAt creates an independent session from the path ending at assistant
@@ -660,6 +683,7 @@ func (s *Service) fork(sessionID uint, leafID *uint, checkpoint datatypes.JSON) 
 		}
 
 		var parentID *uint
+		copies := make(map[uint]uint, len(path))
 		for _, sourceMessage := range path {
 			message := store.ChatMessage{
 				SessionID:        fork.ID,
@@ -698,6 +722,7 @@ func (s *Service) fork(sessionID uint, leafID *uint, checkpoint datatypes.JSON) 
 			}
 
 			parentID = &message.ID
+			copies[sourceMessage.ID] = message.ID
 		}
 		if parentID != nil {
 			if err := tx.Model(&fork).Update("active_leaf_message_id", *parentID).Error; err != nil {
@@ -705,8 +730,16 @@ func (s *Service) fork(sessionID uint, leafID *uint, checkpoint datatypes.JSON) 
 			}
 			fork.ActiveLeafMessageID = parentID
 		}
+		var compression *store.Compression
 		if checkpoint != nil && parentID != nil {
-			row, err := New(tx).StoreCompressionRow(&store.Compression{SessionID: fork.ID, LastMessageID: *parentID, Messages: checkpoint})
+			compression = &store.Compression{SessionID: fork.ID, LastMessageID: *parentID, Messages: checkpoint}
+		} else if checkpoint == nil {
+			if compression, err = forkCompression(tx, source, path, fork.ID, copies); err != nil {
+				return err
+			}
+		}
+		if compression != nil {
+			row, err := New(tx).StoreCompressionRow(compression)
 			if err != nil {
 				return err
 			}
@@ -718,6 +751,37 @@ func (s *Service) fork(sessionID uint, leafID *uint, checkpoint datatypes.JSON) 
 		return nil, fmt.Errorf("session: fork %d: %w", sessionID, err)
 	}
 	return &fork, nil
+}
+
+// forkCompression returns the unsaved copy, for session forkID, of the summaries
+// that apply to path, or nil when there are none. copies maps the id of each
+// message on path to that of its copy.
+func forkCompression(tx *gorm.DB, source store.Session, path []store.ChatMessage, forkID uint, copies map[uint]uint) (*store.Compression, error) {
+	if len(path) == 0 {
+		return nil, nil
+	}
+	row, err := New(tx).ResolveCompressionReadOnly(source, path)
+	if err != nil || row == nil {
+		return nil, err
+	}
+	segments, err := row.Segments()
+	if err != nil {
+		return nil, fmt.Errorf("session: %w", err)
+	}
+	for i := range segments {
+		segment := &segments[i]
+		last, ok := copies[segment.LastMessageID]
+		first := uint(0)
+		if ok && segment.FirstMessageID != 0 {
+			first, ok = copies[segment.FirstMessageID]
+		}
+		if !ok {
+			// The fork is complete without the summary, only longer.
+			return nil, nil
+		}
+		segment.FirstMessageID, segment.LastMessageID = first, last
+	}
+	return store.CompressionFromSegments(forkID, segments)
 }
 
 func forkPath(db *gorm.DB, sess store.Session, leafID *uint, assistantOnly bool) ([]store.ChatMessage, error) {

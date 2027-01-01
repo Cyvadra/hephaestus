@@ -547,6 +547,11 @@ func (s *Server) prepareMessage(c *gin.Context) (uint, sendMessageRequest, *uplo
 		} else if result.StartText != "" {
 			req.Text, req.accept = result.StartText, result.StartAccept
 			return sessionID, req, nil, true
+		} else if result.Edit != nil {
+			req.Text = result.Edit.Text
+			req.ActiveLeafMessageID = result.Edit.ParentLeafID
+			req.SelectRoot = result.Edit.ParentLeafID == nil
+			return sessionID, req, nil, true
 		} else {
 			c.JSON(http.StatusOK, sendMessageResponse{CommandResponse: result.Response, Summary: result.Summary, SessionTarget: result.SessionTarget, ReplayedMessages: result.ReplayedMessages})
 		}
