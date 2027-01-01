@@ -86,6 +86,24 @@ func publicRunError(run *store.ChatRun) string {
 
 // startChatRun begins a durable chat turn and returns immediately. The run
 // remains active after this request and any later SSE subscriptions close.
+//
+//	@Summary		Start a chat run
+//	@Description	Starts a durable chat turn and returns immediately; follow it at /chat-runs/{id}/stream. kind is message (default), regenerate, or continue, which requires message_id. A message may also be sent as multipart/form-data, like POST /sessions/{id}/messages, to attach files. A slash command that starts no turn is answered with 200 and its response.
+//	@Tags			chat-runs
+//	@Accept			json
+//	@Produce		json
+//	@Param			id	path	int	true	"Session ID"
+//	@Param			request	body	startChatRunRequest	true	"Turn to start"
+//	@Success		200	{object}	sendMessageResponse
+//	@Success		202	{object}	chatRunResponse
+//	@Failure		400	{object}	errorResponse
+//	@Failure		404	{object}	errorResponse
+//	@Failure		409	{object}	errorResponse
+//	@Failure		413	{object}	errorResponse
+//	@Failure		500	{object}	errorResponse
+//	@Failure		503	{object}	errorResponse
+//	@Security		SessionCookie
+//	@Router			/sessions/{id}/chat-runs [post]
 func (s *Server) startChatRun(c *gin.Context) {
 	var req startChatRunRequest
 	if strings.HasPrefix(c.GetHeader("Content-Type"), "multipart/form-data") {
@@ -314,6 +332,19 @@ func (s *Server) sendMessageAsRun(c *gin.Context, sessionID uint, req sendMessag
 	}
 }
 
+// getActiveChatRun godoc
+//
+//	@Summary		Get the active chat run
+//	@Description	Returns the run in progress for a session.
+//	@Tags			chat-runs
+//	@Produce		json
+//	@Param			id	path	int	true	"Session ID"
+//	@Success		200	{object}	chatRunResponse
+//	@Failure		400	{object}	errorResponse
+//	@Failure		404	{object}	errorResponse
+//	@Failure		500	{object}	errorResponse
+//	@Security		SessionCookie
+//	@Router			/sessions/{id}/chat-run [get]
 func (s *Server) getActiveChatRun(c *gin.Context) {
 	sessionID, err := parseSessionID(c)
 	if err != nil {
@@ -332,6 +363,20 @@ func (s *Server) getActiveChatRun(c *gin.Context) {
 	c.JSON(http.StatusOK, newChatRunResponse(run))
 }
 
+// getSteering godoc
+//
+//	@Summary		Get pending steering
+//	@Description	Returns the instruction waiting for the active run, or 204 when there is none.
+//	@Tags			chat-runs
+//	@Produce		json
+//	@Param			id	path	int	true	"Session ID"
+//	@Success		200	{object}	steeringResponse
+//	@Success		204
+//	@Failure		400	{object}	errorResponse
+//	@Failure		404	{object}	errorResponse
+//	@Failure		500	{object}	errorResponse
+//	@Security		SessionCookie
+//	@Router			/sessions/{id}/chat-run/steering [get]
 func (s *Server) getSteering(c *gin.Context) {
 	sessionID, err := parseSessionID(c)
 	if err != nil {
@@ -354,6 +399,21 @@ func (s *Server) getSteering(c *gin.Context) {
 	c.JSON(http.StatusOK, steeringResponse{Status: "queued", RunID: pending.RunID, Text: pending.Text, Mode: pending.Mode})
 }
 
+// putSteering godoc
+//
+//	@Summary		Steer the active chat run
+//	@Description	Queues an instruction for the active run, delivered at the next tool-call boundary. mode is normal (default) or aggressive, which skips the tool calls about to run.
+//	@Tags			chat-runs
+//	@Accept			json
+//	@Produce		json
+//	@Param			id	path	int	true	"Session ID"
+//	@Param			request	body	steeringRequest	true	"Instruction"
+//	@Success		200	{object}	steeringResponse
+//	@Failure		400	{object}	errorResponse
+//	@Failure		404	{object}	errorResponse
+//	@Failure		409	{object}	errorResponse
+//	@Security		SessionCookie
+//	@Router			/sessions/{id}/chat-run/steering [put]
 func (s *Server) putSteering(c *gin.Context) {
 	sessionID, err := parseSessionID(c)
 	if err != nil {
@@ -385,6 +445,20 @@ func (s *Server) putSteering(c *gin.Context) {
 	c.JSON(http.StatusOK, steeringResponse{Status: string(outcome), RunID: runID, Text: req.Text, Mode: req.Mode})
 }
 
+// cancelSteering godoc
+//
+//	@Summary		Withdraw pending steering
+//	@Description	Withdraws an instruction that has not been delivered yet.
+//	@Tags			chat-runs
+//	@Produce		json
+//	@Param			id	path	int	true	"Session ID"
+//	@Success		200	{object}	steeringResponse
+//	@Failure		400	{object}	errorResponse
+//	@Failure		404	{object}	errorResponse
+//	@Failure		409	{object}	errorResponse
+//	@Failure		500	{object}	errorResponse
+//	@Security		SessionCookie
+//	@Router			/sessions/{id}/chat-run/steering [delete]
 func (s *Server) cancelSteering(c *gin.Context) {
 	sessionID, err := parseSessionID(c)
 	if err != nil {
@@ -407,6 +481,19 @@ func (s *Server) cancelSteering(c *gin.Context) {
 	c.JSON(http.StatusOK, steeringResponse{Status: "cancelled"})
 }
 
+// getChatRun godoc
+//
+//	@Summary		Get a chat run
+//	@Description	Returns the status of a chat run.
+//	@Tags			chat-runs
+//	@Produce		json
+//	@Param			id	path	int	true	"Chat run ID"
+//	@Success		200	{object}	chatRunResponse
+//	@Failure		400	{object}	errorResponse
+//	@Failure		404	{object}	errorResponse
+//	@Failure		500	{object}	errorResponse
+//	@Security		SessionCookie
+//	@Router			/chat-runs/{id} [get]
 func (s *Server) getChatRun(c *gin.Context) {
 	runID, err := parseUintParam(c, "id", "chat run id")
 	if err != nil {
@@ -425,6 +512,20 @@ func (s *Server) getChatRun(c *gin.Context) {
 	c.JSON(http.StatusOK, newChatRunResponse(run))
 }
 
+// cancelChatRun godoc
+//
+//	@Summary		Cancel a chat run
+//	@Description	Requests cancellation of an active chat run.
+//	@Tags			chat-runs
+//	@Produce		json
+//	@Param			id	path	int	true	"Chat run ID"
+//	@Success		202	{object}	map[string]string
+//	@Failure		400	{object}	errorResponse
+//	@Failure		404	{object}	errorResponse
+//	@Failure		409	{object}	errorResponse
+//	@Failure		500	{object}	errorResponse
+//	@Security		SessionCookie
+//	@Router			/chat-runs/{id}/cancel [post]
 func (s *Server) cancelChatRun(c *gin.Context) {
 	runID, err := parseUintParam(c, "id", "chat run id")
 	if err != nil {
@@ -444,6 +545,20 @@ func (s *Server) cancelChatRun(c *gin.Context) {
 	}
 }
 
+// cancelActiveChatRun godoc
+//
+//	@Summary		Cancel a session's active chat run
+//	@Description	Requests cancellation of the run in progress for a session.
+//	@Tags			chat-runs
+//	@Produce		json
+//	@Param			id	path	int	true	"Session ID"
+//	@Success		202	{object}	map[string]string
+//	@Failure		400	{object}	errorResponse
+//	@Failure		404	{object}	errorResponse
+//	@Failure		409	{object}	errorResponse
+//	@Failure		500	{object}	errorResponse
+//	@Security		SessionCookie
+//	@Router			/sessions/{id}/chat-runs/cancel [post]
 func (s *Server) cancelActiveChatRun(c *gin.Context) {
 	sessionID, err := parseSessionID(c)
 	if err != nil {
@@ -463,6 +578,19 @@ func (s *Server) cancelActiveChatRun(c *gin.Context) {
 	}
 }
 
+// streamChatRun godoc
+//
+//	@Summary		Stream a chat run
+//	@Description	Streams a chat run over SSE: a snapshot event, the events recorded so far, then live ones. Ends with a "done" event when the run reaches a terminal status.
+//	@Tags			chat-runs
+//	@Produce		text/event-stream
+//	@Param			id	path	int	true	"Chat run ID"
+//	@Success		200
+//	@Failure		400	{object}	errorResponse
+//	@Failure		404	{object}	errorResponse
+//	@Failure		500	{object}	errorResponse
+//	@Security		SessionCookie
+//	@Router			/chat-runs/{id}/stream [get]
 func (s *Server) streamChatRun(c *gin.Context) {
 	runID, err := parseUintParam(c, "id", "chat run id")
 	if err != nil {
@@ -513,6 +641,22 @@ func (s *Server) streamChatRun(c *gin.Context) {
 	}
 }
 
+// respondToQuestions godoc
+//
+//	@Summary		Answer pending questions
+//	@Description	Answers the questions an active run asked through ask_questions.
+//	@Tags			chat-runs
+//	@Accept			json
+//	@Produce		json
+//	@Param			id	path	int	true	"Session ID"
+//	@Param			requestID	path	int	true	"Interaction request ID"
+//	@Param			request	body	questionResponseRequest	true	"Answers"
+//	@Success		204
+//	@Failure		400	{object}	errorResponse
+//	@Failure		409	{object}	errorResponse
+//	@Failure		500	{object}	errorResponse
+//	@Security		SessionCookie
+//	@Router			/sessions/{id}/interactions/{requestID}/responses [post]
 func (s *Server) respondToQuestions(c *gin.Context) {
 	sessionID, err := parseSessionID(c)
 	if err != nil {
@@ -613,6 +757,14 @@ func emitRunDone(emit func(string, any), run *store.ChatRun) {
 
 // commandHelp serves the static slash-command listing; it needs no session,
 // so the web composer can show it in a new chat or while a turn streams.
+//
+//	@Summary		List slash commands
+//	@Description	Returns the slash-command help text. It needs no session.
+//	@Tags			meta
+//	@Produce		json
+//	@Success		200	{object}	map[string]string
+//	@Security		SessionCookie
+//	@Router			/commands/help [get]
 func (s *Server) commandHelp(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"help": command.HelpText()})
 }

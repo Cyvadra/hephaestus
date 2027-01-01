@@ -76,7 +76,7 @@ make hooks
 
 ## 测试
 
-`make test` 在没有 Postgres 的情况下运行，但并非全部测试都会执行：`internal/chatrun`、`internal/subagent`、`internal/workflow`、`internal/resume`、`internal/project`、`internal/store` 与 `internal/registry` 中依赖 Postgres 的测试只在设置了 `HEPHAESTUS_TEST_POSTGRES_DSN` 时运行，否则跳过（`internal/job` 与 `internal/instance` 会改用临时 SQLite）。
+`make test` 在没有 Postgres 的情况下运行，但并非全部测试都会执行：`internal/chatrun`、`internal/subagent`、`internal/workflow`、`internal/project`、`internal/store` 与 `internal/registry` 中依赖 Postgres 的测试只在设置了 `HEPHAESTUS_TEST_POSTGRES_DSN` 时运行，否则跳过（`internal/job` 与 `internal/instance` 会改用临时 SQLite）。
 
 设置该变量后，`make test-integration` 以 `-p 1` 在 Postgres 上运行全部测试，包括上述受控测试；CI 的 Postgres 任务同样使用该命令。
 

@@ -183,12 +183,8 @@ func New(authService *auth.Service, registries *registry.Store, sessions *sessio
 
 // health reports process liveness and build version.
 //
-//	@Summary		Health check
-//	@Description	Reports process liveness, build version, and process id. This endpoint is public and touches no database.
-//	@Tags			meta
-//	@Produce		json
-//	@Success		200	{object}	map[string]string
-//	@Router			/healthz [get]
+// It is public and touches no database. It has no Swagger route because it lies
+// outside the documented base path; cmd/hephaestus/main.go describes it instead.
 func (s *Server) health(c *gin.Context) {
 	version := s.version
 	if version == "" {

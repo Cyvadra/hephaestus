@@ -180,7 +180,7 @@ http://127.0.0.1:5173
 3. 开始对话；模型会在当前 Session 的身份、上下文、Project 和工具边界内执行。
 4. 用斜杠命令查看或调整当前运行环境。
 
-常用本地命令不会写入聊天记录，也不会发送给模型（`/goal <条件>` 除外，它会启动一轮对话）。在 Web 输入框中键入 `/` 即可弹出带说明的命令列表（新会话或主任务流式输出期间同样可用；`/btw` 本身需要已有对话），继续输入会高亮匹配项。`/btw` 的回答以可关闭卡片的形式显示在对话最底部。
+命令在本地处理，不会写入聊天记录。多数命令不会发送给模型，例外是：`/goal <条件>` 会启动一轮对话，`/edit` 会重新发送编辑后的消息，`/steer` 会把内容追加到运行中的任务，`/btw` 会向模型临时提问但不保存。在 Web 输入框中键入 `/` 即可弹出带说明的命令列表（新会话或主任务流式输出期间同样可用；`/btw` 本身需要已有对话），继续输入会高亮匹配项。`/btw` 的回答以可关闭卡片的形式显示在对话最底部。
 
 悬停在用户消息上可使用「总结到此处」（新建一个截止到该消息之前的会话并压缩其历史，该消息预填到输入框，原会话不变）或「从此处开始总结」（在当前会话中压缩该消息及其后的全部内容）。仅压缩发送给模型的上下文；消息仍完整保留。对话中每段被压缩的内容（包括 `/compact` 与自动压缩产生的）显示为一张摘要卡片，可就地展开原始消息；聊天顶部的「精简 / 完整」可统一折叠或显示全部消息。
 
@@ -195,7 +195,7 @@ http://127.0.0.1:5173
 | `/list <kind>`、`/detail <kind> <id>` | 浏览配置、会话、Project、Workflow 与 Job。 |
 | `/switch` | 切换 Identity、Concierge、Project 或其他 Session。 |
 | `/activate`、`/deactivate`（别名 `/enable`、`/disable`） | 调整当前 Session 的 Impression、Tool Group 或非固定 Plugin。 |
-| `/clear [true|false]` | 以源 Concierge 当前的默认设置新建会话；`true` 同时归档当前会话。 |
+| `/clear [true\|false]` | 以源 Concierge 当前的默认设置新建会话；`true` 同时归档当前会话。 |
 | `/new [concierge\|project]` | 沿用当前 Session 设置新建会话。指定 Concierge 时，在当前 Project 使用其默认设置；指定 Project 时，沿用当前 Concierge 与设置。优先匹配 Concierge，可用名称、昵称或 `/list` 中的 `#序号`。 |
 | `/fork` | 将截至最后一条已完成回复的对话复制为新会话，并切换过去。 |
 | `/cd` | 返回该聊天的上一个会话，重复执行可来回切换；仅限外部 Channel。 |
@@ -286,7 +286,7 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 | `HEPHAESTUS_DEFAULT_ANTHROPIC_WORKSPACE` | 无 | 可选 workspace ID，未限定单一 workspace 的 Key 需要设置。 |
 | `HEPHAESTUS_DEFAULT_ANTHROPIC_MODELS` | 无 | 可选，逗号分隔的模型名，用于不提供 models 接口的服务。 |
 | `HEPHAESTUS_CONFIG_DIR` | `./config` | 默认 Registry 模板目录。 |
-| `HEPHAESTUS_LISTEN_ADDR` | `127.0.0.1:9016` | API 监听地址。 |
+| `HEPHAESTUS_LISTEN_ADDR` | `127.0.0.1:9016` | API 监听地址。`make deploy` 与前端代理固定使用 `9016` 端口；改用其他端口时，需同时修改 `scripts/deploy.sh` 与 `frontend/vite.config.ts`。 |
 | `HEPHAESTUS_COOKIE_SECURE` | `false` | 由反向代理终止 HTTPS 时设为 `true`，会话 Cookie 才会带上 `Secure`。 |
 | `HEPHAESTUS_PROJECTS_ROOT` | `./data/projects` | Project 目录根路径，支持 `~`。 |
 | `HEPHAESTUS_PROJECT_ACCESS_OVERRIDE` | `false` | 允许文件工具访问 Project 与系统临时目录外的路径。 |
@@ -339,8 +339,8 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 一旦判定为退化即中止请求，并把重复片段从消息中截去，使其不会被持久化、也不会在下一轮作为
 上下文回灌给模型。被截断的消息以 `incomplete` 状态保存，保留退化开始之前的干净前缀。
 
-三重检测按开销从低到高依次执行，分别作用于 content、reasoning 与每个工具调用的参数：单字节
-重复、滑动窗口压缩率（可捕获重复短语，而非仅重复字符）、以及绝对字节上限。窗口压缩率的默认
+三重检测按开销从低到高依次执行：单字节重复、滑动窗口压缩率（可捕获重复短语，而非仅重复
+字符）、以及绝对字节上限。content 与 reasoning 执行全部三项；工具调用的参数不做压缩率检测。窗口压缩率的默认
 阈值有较大余量：本仓库真实文本的最差 4KB 窗口压缩率为 28%~64%，而退化输出远低于此
 （重复单字符 0.61%、重复短语 1.53%、重复整句 3.56%）。默认 3.9% 高于全部三者、
 又距真实文本约 7 倍余量，因此单字符、短语与整句三种循环都能捕获。
@@ -374,7 +374,7 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 
 ### Claude Code
 
-`claude_code` 工具组（`claude_code_run`、`claude_code_continue`、`claude_code_fork`、`claude_code_sessions`、`claude_code_session_get`、`claude_code_stop`、`claude_code_models`）把编程任务委派给 Claude Code CLI。每次调用都要指定一个绝对目录，并按文件工具相同的边界校验。
+`claude_code` 工具组（`claude_code_run`、`claude_code_continue`、`claude_code_fork`、`claude_code_sessions`、`claude_code_session_get`、`claude_code_stop`、`claude_code_models`）把编程任务委派给 Claude Code CLI。除 `claude_code_models` 外，每次调用都要指定一个绝对目录，并按文件工具相同的边界校验。
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -414,7 +414,7 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 
 `HEPHAESTUS_QQ_USER_OPENID` 限定唯一允许接入的用户。首次部署时可以留空：此时 Bot 会向任何发信人回复其自己的 OpenID 且不处理消息，便于取得该值后填回配置并重启。
 
-每个 QQ 会话会串行处理消息并绑定一个持久 Session；首次消息从默认 Concierge 创建 Session。任务运行期间，控制任务或只读的命令（`/stop`、`/steer`、`/tasks`、`/interact`、`/goal`、`/btw`、`/status`、`/help`、`/ping`、`/list`、`/detail`、`/last`、`/replay`）会立即响应；普通消息与其他命令则等待任务结束。若已有 `/new`、`/clear` 或 `/switch` 在排队，之后发送的依赖 Session 的命令（如 `/goal`、`/status`）也会等待其完成。最多可有 16 条消息排队，超出时会提示并拒收。`/new`、`/clear` 和 Session 切换会更新该绑定。外部 Channel 等待完整回复而不转发模型增量；附件会复制到 Session 的 Project，Agent 交付的文件也可回传到 QQ。
+每个 QQ 会话会串行处理消息并绑定一个持久 Session；尚未绑定 Session 时（首次消息，或所绑定的 Session 已被删除），使用按名称排序的第一个 Concierge 创建。任务运行期间，控制任务或只读的命令（`/stop`、`/steer`、`/tasks`、`/interact`、`/goal`、`/btw`、`/status`、`/help`、`/ping`、`/list`、`/detail`、`/last`、`/replay`）会立即响应；普通消息与其他命令则等待任务结束。若已有 `/new`、`/clear`、`/fork`、`/cd` 或 `/switch` 在排队，之后发送的依赖 Session 的命令（如 `/goal`、`/status`）也会等待其完成。最多可有 16 条消息排队，超出时会提示并拒收。`/new`、`/clear`、`/fork`、`/cd` 和 Session 切换会更新该绑定。外部 Channel 等待完整回复而不转发模型增量；附件会复制到 Session 的 Project，Agent 交付的文件也可回传到 QQ。
 
 权限请求作为独立提示发送，下一条 QQ 回复将作为决定。`/new`、`/clear`、`/fork`、`/switch` 与 `/cd` 会拒绝请求，随后执行；其他斜杠命令不会答复请求。只有恰好为 `确认`、`yes`、`y` 或 `1`（不区分大小写）的回复会批准请求，其他回复一律拒绝。**30 秒内未答复的请求会被自动批准。** 回复 `全部同意` 或 `approve all` 会为绑定的 Session 开启自动授权，回复 `取消自动授权` 或 `cancel automatic approval` 将其关闭。
 

@@ -17,7 +17,7 @@ const docTemplate = `{
     "paths": {
         "/auth/login": {
             "post": {
-                "description": "Exchanges SHA-256(password + timestamp + salt) for a JWT session. This endpoint is public.",
+                "description": "Exchanges SHA-256(password + timestamp + salt) for a JWT session cookie. This endpoint is public.",
                 "consumes": [
                     "application/json"
                 ],
@@ -57,6 +57,12 @@ const docTemplate = `{
                                 "type": "string"
                             }
                         }
+                    },
+                    "429": {
+                        "description": "Proof of work required",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.loginProofResponse"
+                        }
                     }
                 }
             }
@@ -65,7 +71,7 @@ const docTemplate = `{
             "post": {
                 "security": [
                     {
-                        "BearerAuth": []
+                        "SessionCookie": []
                     }
                 ],
                 "tags": [
@@ -92,7 +98,7 @@ const docTemplate = `{
             "get": {
                 "security": [
                     {
-                        "BearerAuth": []
+                        "SessionCookie": []
                     }
                 ],
                 "produces": [
@@ -124,8 +130,203 @@ const docTemplate = `{
                 }
             }
         },
+        "/chat-runs/{id}": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "Returns the status of a chat run.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat-runs"
+                ],
+                "summary": "Get a chat run",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Chat run ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.chatRunResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/chat-runs/{id}/cancel": {
+            "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "Requests cancellation of an active chat run.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat-runs"
+                ],
+                "summary": "Cancel a chat run",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Chat run ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/chat-runs/{id}/stream": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "Streams a chat run over SSE: a snapshot event, the events recorded so far, then live ones. Ends with a \"done\" event when the run reaches a terminal status.",
+                "produces": [
+                    "text/event-stream"
+                ],
+                "tags": [
+                    "chat-runs"
+                ],
+                "summary": "Stream a chat run",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Chat run ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/commands/help": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "Returns the slash-command help text. It needs no session.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "meta"
+                ],
+                "summary": "List slash commands",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/concierges": {
             "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Returns the names and static settings of every loaded Concierge, sorted alphabetically.",
                 "produces": [
                     "application/json"
@@ -149,6 +350,11 @@ const docTemplate = `{
         },
         "/configurations/catalog": {
             "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Returns names from the active database registry and registered tools/plugins.",
                 "produces": [
                     "application/json"
@@ -175,6 +381,11 @@ const docTemplate = `{
         },
         "/configurations/complete": {
             "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Streams a non-persistent assistant reference response using the submitted configuration snapshot.",
                 "consumes": [
                     "application/json"
@@ -215,6 +426,11 @@ const docTemplate = `{
         },
         "/configurations/jobs/trigger": {
             "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Converts a natural-language schedule into a compile-checked expr trigger expression. Nothing is saved.",
                 "consumes": [
                     "application/json"
@@ -267,6 +483,11 @@ const docTemplate = `{
         },
         "/configurations/{kind}": {
             "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Returns all database-backed configuration records. The kind must be identities, impressions, tool-groups, concierges, workflows, jobs, constants, llm-providers, or claude-code-profiles.",
                 "produces": [
                     "application/json"
@@ -303,6 +524,11 @@ const docTemplate = `{
                 }
             },
             "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Persists a configuration. The change becomes active for new requests and subsequent chat turns immediately.",
                 "consumes": [
                     "application/json"
@@ -356,6 +582,11 @@ const docTemplate = `{
         },
         "/configurations/{kind}/{name}": {
             "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -401,6 +632,11 @@ const docTemplate = `{
                 }
             },
             "put": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Replaces a configuration. The path and payload names must match, and the change becomes active for new requests and subsequent chat turns immediately.",
                 "consumes": [
                     "application/json"
@@ -465,6 +701,11 @@ const docTemplate = `{
                 }
             },
             "delete": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Deletes a configuration immediately. A same-named default template is restored only after the next process start.",
                 "tags": [
                     "configurations"
@@ -511,31 +752,13 @@ const docTemplate = `{
                 }
             }
         },
-        "/healthz": {
-            "get": {
-                "description": "Reports process liveness, build version, and process id. This endpoint is public and touches no database.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "meta"
-                ],
-                "summary": "Health check",
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
-                        }
-                    }
-                }
-            }
-        },
         "/job-runs": {
             "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Lists job runs, newest first, with optional job-name filter and bounded pagination.",
                 "produces": [
                     "application/json"
@@ -579,6 +802,11 @@ const docTemplate = `{
         },
         "/job-runs/{id}": {
             "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Returns a job run with its attempted workflow runs.",
                 "produces": [
                     "application/json"
@@ -620,6 +848,11 @@ const docTemplate = `{
         },
         "/job-runs/{id}/cancel": {
             "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Requests cancellation of an active job run.",
                 "produces": [
                     "application/json"
@@ -665,8 +898,90 @@ const docTemplate = `{
                 }
             }
         },
+        "/projects": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "Lists every project.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "projects"
+                ],
+                "summary": "List projects",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/internal_server.projectResponse"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "Creates a project and its directory, with an AGENTS.md skeleton.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "projects"
+                ],
+                "summary": "Create a project",
+                "parameters": [
+                    {
+                        "description": "Project",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.createProjectRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.projectResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/projects/{name}": {
             "delete": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Deletes a non-default project only when it has no sessions. Its project directory is deleted only when requested.",
                 "consumes": [
                     "application/json"
@@ -713,6 +1028,11 @@ const docTemplate = `{
         },
         "/search/messages": {
             "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Slow tier of chat history search: case-insensitive, Simplified/Traditional-Chinese-insensitive match against message content, scoped to one Project, paginated. Keyword queries return one result per session whose title, summary and messages contain every keyword.",
                 "produces": [
                     "application/json"
@@ -775,6 +1095,11 @@ const docTemplate = `{
         },
         "/search/sessions": {
             "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Fast tier of chat history search: case-insensitive, Simplified/Traditional-Chinese-insensitive match against Title/Summary, scoped to one Project. Short space/comma-separated queries require every keyword to match.",
                 "produces": [
                     "application/json"
@@ -824,7 +1149,58 @@ const docTemplate = `{
             }
         },
         "/sessions": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "Returns the sessions of a project ordered by last_message_time descending, including spawned and forked subagent summaries.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "List a project's sessions",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Project name; defaults to the default project",
+                        "name": "project",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/internal_server.sessionListResponse"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    }
+                }
+            },
             "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Creates a new Session from the named Concierge's current settings. auto_approve seeds the session's runtime authorization policy.",
                 "consumes": [
                     "application/json"
@@ -871,6 +1247,11 @@ const docTemplate = `{
         },
         "/sessions/{id}": {
             "delete": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "tags": [
                     "sessions"
                 ],
@@ -897,6 +1278,11 @@ const docTemplate = `{
                 }
             },
             "patch": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "consumes": [
                     "application/json"
                 ],
@@ -949,6 +1335,11 @@ const docTemplate = `{
         },
         "/sessions/{id}/attachments/{attachmentID}/download": {
             "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Downloads a file explicitly delivered by an assistant message. The referenced Project file is revalidated at download time.",
                 "produces": [
                     "application/octet-stream"
@@ -997,6 +1388,11 @@ const docTemplate = `{
         },
         "/sessions/{id}/btw": {
             "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Streams an answer based on the session's committed context up to the last completed assistant message. The question and answer are never persisted, and no tools are available.",
                 "consumes": [
                     "application/json"
@@ -1048,8 +1444,387 @@ const docTemplate = `{
                 }
             }
         },
+        "/sessions/{id}/chat-run": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "Returns the run in progress for a session.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat-runs"
+                ],
+                "summary": "Get the active chat run",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Session ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.chatRunResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/sessions/{id}/chat-run/steering": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "Returns the instruction waiting for the active run, or 204 when there is none.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat-runs"
+                ],
+                "summary": "Get pending steering",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Session ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.steeringResponse"
+                        }
+                    },
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "Queues an instruction for the active run, delivered at the next tool-call boundary. mode is normal (default) or aggressive, which skips the tool calls about to run.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat-runs"
+                ],
+                "summary": "Steer the active chat run",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Session ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Instruction",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.steeringRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.steeringResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "Withdraws an instruction that has not been delivered yet.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat-runs"
+                ],
+                "summary": "Withdraw pending steering",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Session ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.steeringResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/sessions/{id}/chat-runs": {
+            "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "Starts a durable chat turn and returns immediately; follow it at /chat-runs/{id}/stream. kind is message (default), regenerate, or continue, which requires message_id. A message may also be sent as multipart/form-data, like POST /sessions/{id}/messages, to attach files. A slash command that starts no turn is answered with 200 and its response.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat-runs"
+                ],
+                "summary": "Start a chat run",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Session ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Turn to start",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.startChatRunRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.sendMessageResponse"
+                        }
+                    },
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.chatRunResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/sessions/{id}/chat-runs/cancel": {
+            "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "Requests cancellation of the run in progress for a session.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat-runs"
+                ],
+                "summary": "Cancel a session's active chat run",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Session ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/sessions/{id}/goal": {
             "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -1076,6 +1851,11 @@ const docTemplate = `{
                 }
             },
             "delete": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "tags": [
                     "sessions"
                 ],
@@ -1098,6 +1878,11 @@ const docTemplate = `{
         },
         "/sessions/{id}/history": {
             "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Returns the session row plus every message in its (unpruned) tree, so the client can reconstruct and switch between branches itself.",
                 "produces": [
                     "application/json"
@@ -1143,8 +1928,81 @@ const docTemplate = `{
                 }
             }
         },
+        "/sessions/{id}/interactions/{requestID}/responses": {
+            "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "Answers the questions an active run asked through ask_questions.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat-runs"
+                ],
+                "summary": "Answer pending questions",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Session ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Interaction request ID",
+                        "name": "requestID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Answers",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.questionResponseRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_server.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/sessions/{id}/messages": {
             "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Sends a JSON user message or multipart form with text and repeated files into a session. Optional reasoning_effort overrides the identity for this turn; disabled_tools removes named tools from this turn only.",
                 "consumes": [
                     "application/json",
@@ -1205,6 +2063,11 @@ const docTemplate = `{
         },
         "/sessions/{id}/messages/{messageID}/edit": {
             "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Creates an edited sibling of an assistant message without invoking the LLM, then makes the new message the session's active leaf.",
                 "consumes": [
                     "application/json"
@@ -1277,6 +2140,11 @@ const docTemplate = `{
         },
         "/sessions/{id}/messages/{messageID}/fork": {
             "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Creates a new session from the source session's conversation path ending at the selected assistant message.",
                 "produces": [
                     "application/json"
@@ -1325,6 +2193,11 @@ const docTemplate = `{
         },
         "/sessions/{id}/messages/{messageID}/summarize": {
             "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Starts a run that condenses part of the branch for the model. \"up_to\" creates a session that ends just before the selected user message, with its history condensed, and leaves this one unchanged; the run's response names it in session_target. \"from\" condenses the message and everything after it in this session, whose transcript is kept.",
                 "consumes": [
                     "application/json"
@@ -1391,6 +2264,11 @@ const docTemplate = `{
         },
         "/sessions/{id}/regenerate": {
             "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Re-answers the nearest ancestor user message on the session's active path, creating a sibling assistant branch rather than a new user message.",
                 "consumes": [
                     "application/json"
@@ -1449,6 +2327,11 @@ const docTemplate = `{
         },
         "/sessions/{id}/subagent-runs": {
             "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -1486,6 +2369,11 @@ const docTemplate = `{
         },
         "/sessions/{id}/tool-tasks": {
             "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -1523,6 +2411,11 @@ const docTemplate = `{
         },
         "/sessions/{id}/tool-tasks/{taskID}/cancel": {
             "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "The task ends once its tool has returned. The session learns of it in its next turn.",
                 "produces": [
                     "application/json"
@@ -1574,6 +2467,11 @@ const docTemplate = `{
         },
         "/subagent-runs/{id}": {
             "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -1608,6 +2506,11 @@ const docTemplate = `{
         },
         "/subagent-runs/{id}/cancel": {
             "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -1651,6 +2554,11 @@ const docTemplate = `{
         },
         "/workflow-runs": {
             "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Lists workflow runs, newest first, with optional workflow-name filter and bounded pagination.",
                 "produces": [
                     "application/json"
@@ -1694,6 +2602,11 @@ const docTemplate = `{
         },
         "/workflow-runs/{id}": {
             "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Returns a workflow run with its ordered steps and transcripts.",
                 "produces": [
                     "application/json"
@@ -1735,6 +2648,11 @@ const docTemplate = `{
         },
         "/workflow-runs/{id}/cancel": {
             "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Requests cancellation of an active workflow run.",
                 "produces": [
                     "application/json"
@@ -1782,6 +2700,11 @@ const docTemplate = `{
         },
         "/workflow-runs/{id}/stream": {
             "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Streams a workflow run's live progress over SSE: run snapshots, step lifecycle, and agent deltas (text/reasoning/tool calls). Ends with a \"done\" event when the run reaches a terminal status.",
                 "produces": [
                     "text/event-stream"
@@ -1820,6 +2743,11 @@ const docTemplate = `{
         },
         "/workflows/{name}/runs": {
             "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "description": "Begins an asynchronous run of the named Workflow in a Project with the given input, returning the created run (202).",
                 "consumes": [
                     "application/json"
@@ -1882,6 +2810,20 @@ const docTemplate = `{
         "datatypes.JSONType-github_com_Cyvadra_hephaestus_internal_store_SessionSettings": {
             "type": "object"
         },
+        "github_com_Cyvadra_hephaestus_internal_auth.ProofOfWork": {
+            "type": "object",
+            "properties": {
+                "challenge": {
+                    "type": "string"
+                },
+                "difficulty": {
+                    "type": "integer"
+                },
+                "expires_at": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_Cyvadra_hephaestus_internal_chat.SummarizeDirection": {
             "type": "string",
             "enum": [
@@ -1912,6 +2854,23 @@ const docTemplate = `{
                 },
                 "project": {
                     "type": "string"
+                }
+            }
+        },
+        "github_com_Cyvadra_hephaestus_internal_interaction.Answer": {
+            "type": "object",
+            "properties": {
+                "custom_text": {
+                    "type": "string"
+                },
+                "question_id": {
+                    "type": "string"
+                },
+                "selected_option_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },
@@ -2096,6 +3055,17 @@ const docTemplate = `{
                     "type": "string"
                 }
             }
+        },
+        "github_com_Cyvadra_hephaestus_internal_steering.Mode": {
+            "type": "string",
+            "enum": [
+                "normal",
+                "aggressive"
+            ],
+            "x-enum-varnames": [
+                "ModeNormal",
+                "ModeAggressive"
+            ]
         },
         "github_com_Cyvadra_hephaestus_internal_store.ChatMessage": {
             "type": "object",
@@ -2804,6 +3774,20 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_server.createProjectRequest": {
+            "type": "object",
+            "required": [
+                "name"
+            ],
+            "properties": {
+                "description": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_server.createSessionRequest": {
             "type": "object",
             "required": [
@@ -2947,6 +3931,17 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_server.loginProofResponse": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "string"
+                },
+                "proof_of_work": {
+                    "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_auth.ProofOfWork"
+                }
+            }
+        },
         "internal_server.loginRequest": {
             "type": "object",
             "required": [
@@ -2970,6 +3965,43 @@ const docTemplate = `{
                 },
                 "username": {
                     "type": "string"
+                }
+            }
+        },
+        "internal_server.projectResponse": {
+            "type": "object",
+            "properties": {
+                "available_concierge_list": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "createdAt": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "is_default": {
+                    "type": "boolean"
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_server.questionResponseRequest": {
+            "type": "object",
+            "properties": {
+                "answers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_interaction.Answer"
+                    }
                 }
             }
         },
@@ -3046,6 +4078,88 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_server.sessionListResponse": {
+            "type": "object",
+            "properties": {
+                "activeLeafMessageID": {
+                    "description": "ActiveLeafMessageID points at the tip of the currently active\nbranch in ChatMessage; nil for a session with no messages yet.",
+                    "type": "integer"
+                },
+                "autoApprove": {
+                    "description": "AutoApprove persists the session's \"allow all\" permission policy so\nit survives restarts and is shared by every instance.",
+                    "type": "boolean"
+                },
+                "compressionID": {
+                    "description": "CompressionID references the most recently applicable Compression\nrow for this session, if any.",
+                    "type": "integer"
+                },
+                "compressionLastMessageID": {
+                    "description": "CompressionLastMessageID is the ChatMessage id up to which\nCompressionID's compression covers.",
+                    "type": "integer"
+                },
+                "createdAt": {
+                    "type": "string"
+                },
+                "enableWebSearch": {
+                    "description": "EnableWebSearch persists whether the web_search/web_fetch tools stay\nenabled for this session. Nil means \"not yet set\" and is treated as\nenabled by clients, keeping legacy sessions backward compatible.",
+                    "type": "boolean"
+                },
+                "flagArchived": {
+                    "type": "boolean"
+                },
+                "flagPinned": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "lastMessageTime": {
+                    "description": "LastMessageTime is the activity time of the current active message\nbranch. It is independent from UpdatedAt so metadata writes do not\naffect conversation ordering.",
+                    "type": "string"
+                },
+                "parentSubagentRunID": {
+                    "type": "integer"
+                },
+                "project": {
+                    "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_store.Project"
+                },
+                "projectID": {
+                    "type": "integer"
+                },
+                "reasoningEffort": {
+                    "description": "ReasoningEffort is this session's persisted thinking mode\n(none/low/high/max), initialized from the identity at creation and\nupdated whenever the user changes the composer control. Empty is\nbackward compatible with legacy sessions, treated as the identity\ndefault by clients.",
+                    "type": "string"
+                },
+                "settings": {
+                    "description": "Settings is the live, mutable configuration for this session.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/datatypes.JSONType-github_com_Cyvadra_hephaestus_internal_store_SessionSettings"
+                        }
+                    ]
+                },
+                "sourceConcierge": {
+                    "description": "SourceConcierge is the active Concierge used to derive session settings\nand validate project availability.",
+                    "type": "string"
+                },
+                "subagent_runs": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_server.subagentRunSummary"
+                    }
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "title": {
+                    "description": "Title and Summary are maintained by the session-summary Plugin\n(title \u003c=20 chars, summary \u003c=300 chars per design doc); both are\nempty until that plugin has run at least once.",
+                    "type": "string"
+                },
+                "updatedAt": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_server.sideQuestionRequest": {
             "type": "object",
             "required": [
@@ -3063,6 +4177,23 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_server.startChatRunRequest": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_store.ChatRunKind"
+                },
+                "message_id": {
+                    "type": "integer"
+                },
+                "options": {
+                    "$ref": "#/definitions/internal_server.sendMessageRequest"
+                },
+                "text": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_server.startWorkflowRunRequest": {
             "type": "object",
             "properties": {
@@ -3071,6 +4202,34 @@ const docTemplate = `{
                     "additionalProperties": {}
                 },
                 "project": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_server.steeringRequest": {
+            "type": "object",
+            "properties": {
+                "mode": {
+                    "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_steering.Mode"
+                },
+                "text": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_server.steeringResponse": {
+            "type": "object",
+            "properties": {
+                "mode": {
+                    "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_steering.Mode"
+                },
+                "run_id": {
+                    "type": "integer"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "text": {
                     "type": "string"
                 }
             }
@@ -3107,6 +4266,35 @@ const docTemplate = `{
                 },
                 "schedule": {
                     "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_store.SubagentSchedule"
+                },
+                "status": {
+                    "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_store.SubagentRunStatus"
+                }
+            }
+        },
+        "internal_server.subagentRunSummary": {
+            "type": "object",
+            "properties": {
+                "category": {
+                    "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_store.SubagentCategory"
+                },
+                "child_session_id": {
+                    "type": "integer"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "finished_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "started_at": {
+                    "type": "string"
                 },
                 "status": {
                     "$ref": "#/definitions/github_com_Cyvadra_hephaestus_internal_store.SubagentRunStatus"
@@ -3189,10 +4377,10 @@ const docTemplate = `{
         }
     },
     "securityDefinitions": {
-        "BearerAuth": {
-            "description": "JWT bearer token. Browser clients may also authenticate with the HttpOnly session cookie.",
+        "SessionCookie": {
+            "description": "Session cookie set by POST /auth/login, sent as hephaestus_session=\u003ctoken\u003e. Browsers send it automatically; the Authorization header is not read.",
             "type": "apiKey",
-            "name": "Authorization",
+            "name": "Cookie",
             "in": "header"
         }
     }
@@ -3200,12 +4388,12 @@ const docTemplate = `{
 
 // SwaggerInfo holds exported Swagger Info so clients can modify it
 var SwaggerInfo = &swag.Spec{
-	Version:          "0.4.0",
+	Version:          "0.4.1",
 	Host:             "",
 	BasePath:         "/api/v1",
 	Schemes:          []string{},
 	Title:            "Hephaestus API",
-	Description:      "Single-user AI agent framework: sessions, chat turns, slash commands.",
+	Description:      "Single-user AI agent framework: sessions, chat turns, slash commands. The health check is served outside the base path, at GET /healthz, without authentication.",
 	InfoInstanceName: "swagger",
 	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",

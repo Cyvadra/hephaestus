@@ -8,6 +8,13 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// loginProofResponse is the 429 answer after repeated failures: the client must
+// retry with a proof_nonce that solves the challenge.
+type loginProofResponse struct {
+	Error       string            `json:"error"`
+	ProofOfWork *auth.ProofOfWork `json:"proof_of_work"`
+}
+
 type loginRequest struct {
 	Username   string `json:"username" binding:"required"`
 	Timestamp  int64  `json:"timestamp" binding:"required"`
@@ -19,13 +26,14 @@ type loginRequest struct {
 // login authenticates a browser login proof.
 //
 // @Summary Login
-// @Description Exchanges SHA-256(password + timestamp + salt) for a JWT session. This endpoint is public.
+// @Description Exchanges SHA-256(password + timestamp + salt) for a JWT session cookie. This endpoint is public.
 // @Tags auth
 // @Accept json
 // @Produce json
 // @Param request body loginRequest true "Login proof"
 // @Success 200 {object} map[string]string
 // @Failure 401 {object} map[string]string
+// @Failure 429 {object} loginProofResponse "Proof of work required"
 // @Router /auth/login [post]
 func (s *Server) login(c *gin.Context) {
 	var request loginRequest
@@ -35,7 +43,7 @@ func (s *Server) login(c *gin.Context) {
 	}
 	token, proof, err := s.auth.LoginWithProof(request.Username, request.Timestamp, request.Salt, request.Digest, request.ProofNonce)
 	if errors.Is(err, auth.ErrProofRequired) {
-		c.JSON(http.StatusTooManyRequests, gin.H{"error": "proof_of_work_required", "proof_of_work": proof})
+		c.JSON(http.StatusTooManyRequests, loginProofResponse{Error: "proof_of_work_required", ProofOfWork: proof})
 		return
 	}
 	if err != nil {
@@ -53,7 +61,7 @@ func (s *Server) login(c *gin.Context) {
 // @Produce json
 // @Success 200 {object} map[string]string
 // @Failure 401 {object} map[string]string
-// @Security BearerAuth
+// @Security SessionCookie
 // @Router /auth/session [get]
 func (s *Server) authSession(c *gin.Context) {
 	claims := c.MustGet("auth.claims").(*auth.Claims)
@@ -66,7 +74,7 @@ func (s *Server) authSession(c *gin.Context) {
 // @Tags auth
 // @Success 204
 // @Failure 401 {object} map[string]string
-// @Security BearerAuth
+// @Security SessionCookie
 // @Router /auth/logout [post]
 func (s *Server) logout(c *gin.Context) {
 	s.auth.ClearCookie(c.Writer, s.cookieSecure(c))

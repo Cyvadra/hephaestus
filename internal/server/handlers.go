@@ -49,6 +49,7 @@ type createSessionRequest struct {
 //	@Success		201		{object}	store.Session
 //	@Failure		400		{object}	errorResponse
 //	@Failure		404		{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/sessions [post]
 func (s *Server) createSession(c *gin.Context) {
 	reg := s.registries.Current()
@@ -139,6 +140,7 @@ func selectedConciergeCapabilities(selected, allowed []string, kind string) ([]s
 //	@Success		201		{object}	store.Session
 //	@Failure		400		{object}	errorResponse
 //	@Failure		404		{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/sessions/{id}/messages/{messageID}/fork [post]
 func (s *Server) forkSessionAtMessage(c *gin.Context) {
 	sessionID, err := parseSessionID(c)
@@ -189,6 +191,7 @@ type historyResponse struct {
 //	@Success		200	{object}	historyResponse
 //	@Failure		400	{object}	errorResponse
 //	@Failure		404	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/sessions/{id}/history [get]
 func (s *Server) getHistory(c *gin.Context) {
 	reg := s.registries.Current()
@@ -266,6 +269,7 @@ func (s *Server) getHistory(c *gin.Context) {
 //	@Success		200	{file}	binary
 //	@Failure		404	{object}	errorResponse
 //	@Failure		410	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/sessions/{id}/attachments/{attachmentID}/download [get]
 func (s *Server) downloadAttachment(c *gin.Context) {
 	sessionID, err := parseSessionID(c)
@@ -411,6 +415,7 @@ type editAssistantMessageRequest struct {
 //	@Failure		404			{object}	errorResponse
 //	@Failure		409			{object}	errorResponse
 //	@Failure		500			{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/sessions/{id}/messages/{messageID}/edit [post]
 func (s *Server) editAssistantMessage(c *gin.Context) {
 	sessionID, err := parseSessionID(c)
@@ -470,6 +475,7 @@ func (s *Server) editAssistantMessage(c *gin.Context) {
 //	@Failure		400		{object}	errorResponse
 //	@Failure		409		{object}	errorResponse
 //	@Failure		500		{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/sessions/{id}/messages [post]
 func (s *Server) sendMessage(c *gin.Context) {
 	sessionID, req, uploadResult, ok := s.prepareMessage(c)
@@ -712,6 +718,7 @@ func mergeMetadata(metadata map[string]any, result *upload.Result) map[string]an
 //	@Failure		400	{object}	errorResponse
 //	@Failure		409		{object}	errorResponse
 //	@Failure		500	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/sessions/{id}/regenerate [post]
 func (s *Server) regenerate(c *gin.Context) {
 	sessionID, err := parseSessionID(c)
@@ -844,20 +851,23 @@ func parseUintParam(c *gin.Context, param, label string) (uint, error) {
 	return uint(id), nil
 }
 
-// listSessions godoc
-//
-//	@Summary		List all sessions
-//	@Description	Returns every session ordered by last_message_time descending, including spawned and forked subagent summaries.
-//	@Tags			sessions
-//	@Produce		json
-//	@Success		200	{array}		sessionListResponse
-//	@Failure		500	{object}	errorResponse
-//	@Router			/sessions [get]
 type sessionListResponse struct {
 	store.Session
 	SubagentRuns []subagentRunSummary `json:"subagent_runs"`
 }
 
+// listSessions godoc
+//
+//	@Summary		List a project's sessions
+//	@Description	Returns the sessions of a project ordered by last_message_time descending, including spawned and forked subagent summaries.
+//	@Tags			sessions
+//	@Produce		json
+//	@Param			project	query	string	false	"Project name; defaults to the default project"
+//	@Success		200	{array}		sessionListResponse
+//	@Failure		404	{object}	errorResponse
+//	@Failure		500	{object}	errorResponse
+//	@Security		SessionCookie
+//	@Router			/sessions [get]
 func (s *Server) listSessions(c *gin.Context) {
 	boundProject, ok := s.requireProject(c, c.Query("project"))
 	if !ok {
@@ -916,6 +926,16 @@ type deleteProjectRequest struct {
 	DeleteDirectory bool `json:"delete_directory"`
 }
 
+// listProjects godoc
+//
+//	@Summary		List projects
+//	@Description	Lists every project.
+//	@Tags			projects
+//	@Produce		json
+//	@Success		200	{array}	projectResponse
+//	@Failure		500	{object}	errorResponse
+//	@Security		SessionCookie
+//	@Router			/projects [get]
 func (s *Server) listProjects(c *gin.Context) {
 	projects, err := s.projects.List()
 	if err != nil {
@@ -929,6 +949,18 @@ func (s *Server) listProjects(c *gin.Context) {
 	c.JSON(http.StatusOK, response)
 }
 
+// createProject godoc
+//
+//	@Summary		Create a project
+//	@Description	Creates a project and its directory, with an AGENTS.md skeleton.
+//	@Tags			projects
+//	@Accept			json
+//	@Produce		json
+//	@Param			request	body	createProjectRequest	true	"Project"
+//	@Success		201	{object}	projectResponse
+//	@Failure		400	{object}	errorResponse
+//	@Security		SessionCookie
+//	@Router			/projects [post]
 func (s *Server) createProject(c *gin.Context) {
 	var req createProjectRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -954,6 +986,7 @@ func (s *Server) createProject(c *gin.Context) {
 //	@Success		204
 //	@Failure		400	{object}	errorResponse
 //	@Failure		404	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/projects/{name} [delete]
 func (s *Server) deleteProject(c *gin.Context) {
 	name := strings.TrimSpace(c.Param("name"))
@@ -993,6 +1026,7 @@ type updateSessionRequest struct {
 //	@Success		200		{object}	store.Session
 //	@Failure		400		{object}	errorResponse
 //	@Failure		404		{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/sessions/{id} [patch]
 func (s *Server) updateSession(c *gin.Context) {
 	sessionID, err := parseSessionID(c)
@@ -1040,6 +1074,7 @@ func (s *Server) updateSession(c *gin.Context) {
 //	@Param			id	path	int	true	"Session ID"
 //	@Success		204
 //	@Failure		404	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/sessions/{id} [delete]
 func (s *Server) deleteSession(c *gin.Context) {
 	sessionID, err := parseSessionID(c)
@@ -1084,6 +1119,7 @@ type conciergeItem struct {
 //	@Tags			concierges
 //	@Produce		json
 //	@Success		200	{array}	conciergeItem
+//	@Security		SessionCookie
 //	@Router			/concierges [get]
 func (s *Server) listConcierges(c *gin.Context) {
 	reg := s.registries.Current()

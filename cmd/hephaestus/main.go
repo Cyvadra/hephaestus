@@ -1,13 +1,13 @@
 // Hephaestus: a single-user LLM<->human interaction framework.
 //
 //	@title			Hephaestus API
-//	@version		0.4.0
-//	@description	Single-user AI agent framework: sessions, chat turns, slash commands.
+//	@version		0.4.1
+//	@description	Single-user AI agent framework: sessions, chat turns, slash commands. The health check is served outside the base path, at GET /healthz, without authentication.
 //	@BasePath		/api/v1
-//	@securityDefinitions.apikey	BearerAuth
+//	@securityDefinitions.apikey	SessionCookie
 //	@in			header
-//	@name			Authorization
-//	@description	JWT bearer token. Browser clients may also authenticate with the HttpOnly session cookie.
+//	@name			Cookie
+//	@description	Session cookie set by POST /auth/login, sent as hephaestus_session=<token>. Browsers send it automatically; the Authorization header is not read.
 package main
 
 import (

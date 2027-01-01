@@ -57,6 +57,7 @@ type subagentRunner interface {
 //	@Success		202		{object}	store.WorkflowRun
 //	@Failure		400		{object}	errorResponse
 //	@Failure		404		{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/workflows/{name}/runs [post]
 func (s *Server) startWorkflowRun(c *gin.Context) {
 	workflowName := c.Param("name")
@@ -92,6 +93,7 @@ func (s *Server) startWorkflowRun(c *gin.Context) {
 //	@Param			limit		query		int		false	"Max results (default 50, max 200)"
 //	@Param			offset		query		int		false	"Result offset"
 //	@Success		200			{array}		store.WorkflowRun
+//	@Security		SessionCookie
 //	@Router			/workflow-runs [get]
 func (s *Server) listWorkflowRuns(c *gin.Context) {
 	name := strings.TrimSpace(c.Query("workflow"))
@@ -119,6 +121,7 @@ type workflowRunDetail struct {
 //	@Success		200	{object}	workflowRunDetail
 //	@Failure		400	{object}	errorResponse
 //	@Failure		404	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/workflow-runs/{id} [get]
 func (s *Server) getWorkflowRun(c *gin.Context) {
 	id, err := parseUintParam(c, "id", "workflow run id")
@@ -149,6 +152,7 @@ func (s *Server) getWorkflowRun(c *gin.Context) {
 //	@Failure		400	{object}	errorResponse
 //	@Failure		404	{object}	errorResponse
 //	@Failure		409	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/workflow-runs/{id}/cancel [post]
 func (s *Server) cancelWorkflowRun(c *gin.Context) {
 	id, err := parseUintParam(c, "id", "workflow run id")
@@ -179,6 +183,7 @@ func (s *Server) cancelWorkflowRun(c *gin.Context) {
 //	@Param			limit	query	int		false	"Max results (default 50, max 200)"
 //	@Param			offset	query	int		false	"Result offset"
 //	@Success		200		{array}	store.JobRun
+//	@Security		SessionCookie
 //	@Router			/job-runs [get]
 func (s *Server) listJobRuns(c *gin.Context) {
 	name := strings.TrimSpace(c.Query("job"))
@@ -206,6 +211,7 @@ type jobRunDetail struct {
 //	@Success		200	{object}	jobRunDetail
 //	@Failure		400	{object}	errorResponse
 //	@Failure		404	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/job-runs/{id} [get]
 func (s *Server) getJobRun(c *gin.Context) {
 	id, err := parseUintParam(c, "id", "job run id")
@@ -241,6 +247,7 @@ func (s *Server) getJobRun(c *gin.Context) {
 //	@Failure		400	{object}	errorResponse
 //	@Failure		404	{object}	errorResponse
 //	@Failure		409	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/job-runs/{id}/cancel [post]
 func (s *Server) cancelJobRun(c *gin.Context) {
 	id, err := parseUintParam(c, "id", "job run id")
@@ -271,6 +278,7 @@ func (s *Server) cancelJobRun(c *gin.Context) {
 //	@Success		200
 //	@Failure		400	{object}	errorResponse
 //	@Failure		404	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/workflow-runs/{id}/stream [get]
 func (s *Server) streamWorkflowRun(c *gin.Context) {
 	runID, err := parseUintParam(c, "id", "workflow run id")

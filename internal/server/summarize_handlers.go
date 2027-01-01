@@ -71,6 +71,7 @@ func (s *Server) historySummaries(sess store.Session, leaf *uint) ([]historySumm
 //	@Failure		400			{object}	errorResponse
 //	@Failure		404			{object}	errorResponse
 //	@Failure		409			{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/sessions/{id}/messages/{messageID}/summarize [post]
 func (s *Server) summarizeAtMessage(c *gin.Context) {
 	sessionID, err := parseSessionID(c)
@@ -166,6 +167,7 @@ type goalResponse struct {
 //	@Produce	json
 //	@Param		id	path		int	true	"Session ID"
 //	@Success	200	{object}	goalResponse
+//	@Security		SessionCookie
 //	@Router		/sessions/{id}/goal [get]
 func (s *Server) getGoal(c *gin.Context) {
 	sessionID, err := parseSessionID(c)
@@ -187,6 +189,7 @@ func (s *Server) getGoal(c *gin.Context) {
 //	@Tags		sessions
 //	@Param		id	path	int	true	"Session ID"
 //	@Success	204
+//	@Security		SessionCookie
 //	@Router		/sessions/{id}/goal [delete]
 func (s *Server) clearGoal(c *gin.Context) {
 	sessionID, err := parseSessionID(c)

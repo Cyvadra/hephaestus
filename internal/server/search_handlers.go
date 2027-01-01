@@ -21,6 +21,7 @@ import (
 //	@Success		200		{array}		store.Session
 //	@Failure		404		{object}	errorResponse
 //	@Failure		500		{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/search/sessions [get]
 func (s *Server) searchSessions(c *gin.Context) {
 	query := strings.TrimSpace(c.Query("q"))
@@ -55,6 +56,7 @@ func (s *Server) searchSessions(c *gin.Context) {
 //	@Success		200		{array}		session.MessageSearchResult
 //	@Failure		404		{object}	errorResponse
 //	@Failure		500		{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/search/messages [get]
 func (s *Server) searchMessages(c *gin.Context) {
 	query := strings.TrimSpace(c.Query("q"))

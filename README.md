@@ -111,7 +111,7 @@ cd hephaestus
 ./scripts/install.sh
 ```
 
-The installer installs anything missing — git, make, curl and nc through your package manager (Homebrew on macOS, which must already be installed), Go and Node.js from their official tarballs on Linux, and PM2 through npm, with mainland China mirrors as a fallback. It then asks for your settings (login, model provider, web fetch, optional search providers and QQ bot, optional proxy), infers location and timezone from the system timezone, generates `.env` with a random JWT secret and `600` permissions, then builds and starts both services under PM2 and optionally registers them to start at boot.
+The installer installs anything missing — git, make, curl, nc and flock through your package manager (Homebrew on macOS, which must already be installed), Go and Node.js from their official tarballs on Linux, and PM2 through npm, with mainland China mirrors as a fallback. It then asks for your settings (login, model provider, web fetch, optional search providers and QQ bot, optional proxy), infers location and timezone from the system timezone, generates `.env` with a random JWT secret and `600` permissions, then builds and starts both services under PM2 and optionally registers them to start at boot.
 
 | Option | Effect |
 | --- | --- |
@@ -193,7 +193,7 @@ http://127.0.0.1:5173
 3. Start chatting; the model acts within the current Session's identity, context, Project, and tool boundaries.
 4. Use slash commands to inspect or adjust the current runtime environment.
 
-These local commands are not written to the chat history and are never sent to the model, except that `/goal <condition>` starts a turn. In the web composer, typing `/` opens the command list with descriptions (available in a new chat and while a turn is streaming; `/btw` itself needs an existing conversation); matches are highlighted as you type. A `/btw` answer appears as a dismissible card at the bottom of the chat.
+Commands are handled locally and are not written to the chat history. Most never reach the model; the exceptions are `/goal <condition>`, which starts a turn, `/edit`, which resends the edited message, `/steer`, which adds its text to the running turn, and `/btw`, which asks the model a question that is not saved. In the web composer, typing `/` opens the command list with descriptions (available in a new chat and while a turn is streaming; `/btw` itself needs an existing conversation); matches are highlighted as you type. A `/btw` answer appears as a dismissible card at the bottom of the chat.
 
 Hover a user message to use **Summarize up to here** (continue in a new session that ends just before it, with that history condensed and the message waiting in the input box; the original session is unchanged) or **Summarize from here** (condense it and everything after it, in the same session). Only the context sent to the model is condensed; the messages are kept. In the conversation, each condensed part, including those from `/compact` and automatic compaction, appears as a summary card that can show the original messages in place. Use **Condensed / Full** at the top of the chat to fold or show all of them.
 
@@ -299,7 +299,7 @@ The backend reads its configuration from the environment. When a `.env` file exi
 | `HEPHAESTUS_DEFAULT_ANTHROPIC_WORKSPACE` | none | Optional workspace ID, required for keys not scoped to one workspace. |
 | `HEPHAESTUS_DEFAULT_ANTHROPIC_MODELS` | none | Optional comma-separated model names for servers without a models endpoint. |
 | `HEPHAESTUS_CONFIG_DIR` | `./config` | Default registry template directory. |
-| `HEPHAESTUS_LISTEN_ADDR` | `127.0.0.1:9016` | API listen address. |
+| `HEPHAESTUS_LISTEN_ADDR` | `127.0.0.1:9016` | API listen address. `make deploy` and the frontend proxy expect port `9016`; change `scripts/deploy.sh` and `frontend/vite.config.ts` too if you use another port. |
 | `HEPHAESTUS_COOKIE_SECURE` | `false` | Set to `true` when a reverse proxy terminates HTTPS so the session cookie gets `Secure`. |
 | `HEPHAESTUS_PROJECTS_ROOT` | `./data/projects` | Root path for Project directories; supports `~`. |
 | `HEPHAESTUS_PROJECT_ACCESS_OVERRIDE` | `false` | Allow file tools to access paths outside the Project and system temp directories. |
@@ -349,7 +349,7 @@ The per-file limit cannot exceed the per-message total.
 
 Models occasionally fall into a degenerate loop, repeating the same text without ever returning a `finish_reason`. `max_tokens` doesn't stop this in time: the stream keeps writing until the 8-hour run timeout. The guard inspects the stream byte by byte, aborts the request once output is judged degenerate, and trims the repeated segment from the message so it is neither persisted nor fed back as context next turn. The truncated message is saved as `incomplete`, keeping the clean prefix from before the degeneration began.
 
-Three checks run in increasing order of cost on the content, the reasoning, and each tool call's arguments: single-byte runs, sliding-window compression ratio (which catches repeated phrases, not just repeated characters), and an absolute byte cap. The window-ratio default has generous headroom: the worst 4 KB window of real text in this repository compresses to 28–64%, while degenerate output is far lower (0.61% for a repeated character, 1.53% for a repeated phrase, 3.56% for a repeated sentence). The 3.9% default sits above all three and about 7× below real text, so character, phrase, and sentence loops are all caught.
+Three checks run in increasing order of cost: single-byte runs, sliding-window compression ratio (which catches repeated phrases, not just repeated characters), and an absolute byte cap. All three apply to the content and the reasoning. Tool-call arguments skip the compression check. The window-ratio default has generous headroom: the worst 4 KB window of real text in this repository compresses to 28–64%, while degenerate output is far lower (0.61% for a repeated character, 1.53% for a repeated phrase, 3.56% for a repeated sentence). The 3.9% default sits above all three and about 7× below real text, so character, phrase, and sentence loops are all caught.
 
 | Variable | Default | Description |
 | --- | --- | --- |
@@ -379,7 +379,7 @@ At least one model backend must still be configured in `.env` for the process to
 
 ### Claude Code
 
-The `claude_code` Tool Group (`claude_code_run`, `claude_code_continue`, `claude_code_fork`, `claude_code_sessions`, `claude_code_session_get`, `claude_code_stop`, `claude_code_models`) delegates coding tasks to the Claude Code CLI. Every call names an absolute directory, checked against the same boundaries as file tools.
+The `claude_code` Tool Group (`claude_code_run`, `claude_code_continue`, `claude_code_fork`, `claude_code_sessions`, `claude_code_session_get`, `claude_code_stop`, `claude_code_models`) delegates coding tasks to the Claude Code CLI. Every call except `claude_code_models` names an absolute directory, checked against the same boundaries as file tools.
 
 | Variable | Default | Description |
 | --- | --- | --- |
@@ -419,7 +419,7 @@ Set `HEPHAESTUS_QQ_APP_ID` and `HEPHAESTUS_QQ_APP_SECRET` to enable the QQ C2C C
 
 `HEPHAESTUS_QQ_USER_OPENID` restricts access to a single user. Leave it empty on first deployment: the bot then replies to any sender with their own OpenID and processes nothing, so you can copy the value into the config and restart.
 
-Each QQ conversation processes messages serially and is bound to a persistent Session; the first message creates a Session from the default Concierge. While a turn is running, commands that control it or only read (`/stop`, `/steer`, `/tasks`, `/interact`, `/goal`, `/btw`, `/status`, `/help`, `/ping`, `/list`, `/detail`, `/last`, `/replay`) are answered immediately; ordinary messages and all other commands wait for it to end. After a queued `/new`, `/clear`, or `/switch`, commands that depend on the Session (such as `/goal` and `/status`) wait for it too. Up to 16 messages can wait; further ones are rejected with a notice. `/new`, `/clear`, and Session switching update the binding. External Channels wait for the complete reply rather than forwarding model deltas; attachments are copied into the Session's Project, and files delivered by the agent can be sent back to QQ.
+Each QQ conversation processes messages serially and is bound to a persistent Session; when a conversation has no Session yet (its first message, or after its Session was deleted), one is created from the first Concierge by name. While a turn is running, commands that control it or only read (`/stop`, `/steer`, `/tasks`, `/interact`, `/goal`, `/btw`, `/status`, `/help`, `/ping`, `/list`, `/detail`, `/last`, `/replay`) are answered immediately; ordinary messages and all other commands wait for it to end. After a queued `/new`, `/clear`, `/fork`, `/cd`, or `/switch`, commands that depend on the Session (such as `/goal` and `/status`) wait for it too. Up to 16 messages can wait; further ones are rejected with a notice. `/new`, `/clear`, `/fork`, `/cd`, and Session switching update the binding. External Channels wait for the complete reply rather than forwarding model deltas; attachments are copied into the Session's Project, and files delivered by the agent can be sent back to QQ.
 
 Permission requests are sent as separate prompts, and the next QQ reply is taken as the decision. `/new`, `/clear`, `/fork`, `/switch`, and `/cd` deny the request and then run; other slash commands do not answer it. Only a reply that is exactly `确认`, `yes`, `y`, or `1` (case-insensitive) approves; any other reply denies. **A request left unanswered for 30 seconds is approved automatically.** Replying `全部同意` or `approve all` enables auto-approval for the bound Session; `取消自动授权` or `cancel automatic approval` turns it off.
 

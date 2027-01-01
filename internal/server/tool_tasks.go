@@ -33,6 +33,7 @@ type toolTaskResponse struct {
 //	@Param			id path int true "Session ID"
 //	@Success		200 {array} toolTaskResponse
 //	@Failure		400 {object} errorResponse
+//	@Security		SessionCookie
 //	@Router			/sessions/{id}/tool-tasks [get]
 func (s *Server) listToolTasks(c *gin.Context) {
 	sessionID, err := parseSessionID(c)
@@ -63,6 +64,7 @@ func (s *Server) listToolTasks(c *gin.Context) {
 //	@Success		202 {object} map[string]string
 //	@Failure		404 {object} errorResponse
 //	@Failure		409 {object} errorResponse
+//	@Security		SessionCookie
 //	@Router			/sessions/{id}/tool-tasks/{taskID}/cancel [post]
 func (s *Server) cancelToolTask(c *gin.Context) {
 	sessionID, err := parseSessionID(c)

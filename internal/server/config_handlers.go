@@ -35,6 +35,7 @@ type configurationCompletionRequest struct {
 //	@Param		request	body	configurationCompletionRequest	true	"Configuration completion payload"
 //	@Success		200	{string}	string
 //	@Failure		400	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router		/configurations/complete [post]
 func (s *Server) completeConfiguration(c *gin.Context) {
 	var req configurationCompletionRequest
@@ -96,6 +97,7 @@ type jobTriggerRequest struct {
 //	@Failure		400	{object}	errorResponse
 //	@Failure		422	{object}	errorResponse
 //	@Failure		502	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router		/configurations/jobs/trigger [post]
 func (s *Server) generateJobTrigger(c *gin.Context) {
 	var req jobTriggerRequest
@@ -144,6 +146,7 @@ func validateCompletionMessages(messages []registry.Message) error {
 //	@Produce		json
 //	@Success		200	{object}	registry.Catalog
 //	@Failure		500	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/configurations/catalog [get]
 func (s *Server) configurationCatalog(c *gin.Context) {
 	catalog, err := s.configs.Catalog()
@@ -163,6 +166,7 @@ func (s *Server) configurationCatalog(c *gin.Context) {
 //	@Param			kind	path	string	true	"Configuration kind"
 //	@Success		200	{array}	object
 //	@Failure		400	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/configurations/{kind} [get]
 func (s *Server) listConfigurations(c *gin.Context) {
 	kind := configurationKind(c)
@@ -189,6 +193,7 @@ func (s *Server) listConfigurations(c *gin.Context) {
 //	@Success		200	{object}	object
 //	@Failure		400	{object}	errorResponse
 //	@Failure		404	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/configurations/{kind}/{name} [get]
 func (s *Server) getConfiguration(c *gin.Context) {
 	kind := configurationKind(c)
@@ -217,6 +222,7 @@ func (s *Server) getConfiguration(c *gin.Context) {
 //	@Success		201	{object}	object
 //	@Failure		400	{object}	errorResponse
 //	@Failure		409	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/configurations/{kind} [post]
 func (s *Server) createConfiguration(c *gin.Context) {
 	kind := configurationKind(c)
@@ -264,6 +270,7 @@ func (s *Server) createConfiguration(c *gin.Context) {
 //	@Failure		400	{object}	errorResponse
 //	@Failure		404	{object}	errorResponse
 //	@Failure		409	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/configurations/{kind}/{name} [put]
 func (s *Server) replaceConfiguration(c *gin.Context) {
 	kind := configurationKind(c)
@@ -316,6 +323,7 @@ func (s *Server) replaceConfiguration(c *gin.Context) {
 //	@Failure		400	{object}	errorResponse
 //	@Failure		404	{object}	errorResponse
 //	@Failure		409	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router			/configurations/{kind}/{name} [delete]
 func (s *Server) deleteConfiguration(c *gin.Context) {
 	kind := configurationKind(c)

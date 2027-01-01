@@ -26,6 +26,7 @@ type sideQuestionRequest struct {
 //	@Success		200	{string}	string
 //	@Failure		400	{object}	errorResponse
 //	@Failure		404	{object}	errorResponse
+//	@Security		SessionCookie
 //	@Router		/sessions/{id}/btw [post]
 func (s *Server) sideQuestion(c *gin.Context) {
 	sessionID, err := parseSessionID(c)

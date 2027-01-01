@@ -52,6 +52,7 @@ func publicSubagentRunSummary(run store.SubagentRun) subagentRunSummary {
 //	@Param			id path int true "Parent session ID"
 //	@Success		200 {array} subagentRunResponse
 //	@Failure		400 {object} errorResponse
+//	@Security		SessionCookie
 //	@Router			/sessions/{id}/subagent-runs [get]
 func (s *Server) listSubagentRuns(c *gin.Context) {
 	sessionID, err := parseSessionID(c)
@@ -83,6 +84,7 @@ func (s *Server) listSubagentRuns(c *gin.Context) {
 //	@Param			id path int true "Subagent run ID"
 //	@Success		200 {object} subagentRunResponse
 //	@Failure		404 {object} errorResponse
+//	@Security		SessionCookie
 //	@Router			/subagent-runs/{id} [get]
 func (s *Server) getSubagentRun(c *gin.Context) {
 	runID, err := parseUintParam(c, "id", "subagent run id")
@@ -111,6 +113,7 @@ func (s *Server) getSubagentRun(c *gin.Context) {
 //	@Success		202 {object} map[string]string
 //	@Failure		404 {object} errorResponse
 //	@Failure		409 {object} errorResponse
+//	@Security		SessionCookie
 //	@Router			/subagent-runs/{id}/cancel [post]
 func (s *Server) cancelSubagentRun(c *gin.Context) {
 	runID, err := parseUintParam(c, "id", "subagent run id")

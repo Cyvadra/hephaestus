@@ -35,7 +35,7 @@ Hephaestus 是**单用户**平台：它假定登录者本人可信，并且默�
 
 以下开关是给单个可信用户的便利设置，不构成防护：
 
-- `HEPHAESTUS_SHELL_ENABLED=true` 允许模型执行 Shell 命令。内置的高危命令模式匹配（`sudo`、`shutdown`、fork 炸弹、管道到 shell 等）只拦截常见误操作，可以被轻易绕过（例如改写命令或通过 `python -c`），它的作用是触发人工确认，而不是阻断攻击。
+- `HEPHAESTUS_SHELL_ENABLED=true` 允许模型执行 Shell 命令。内置的高危命令模式匹配（`sudo`、`shutdown`、管道到 shell 等）会触发人工确认；少数灾难性命令（递归删除或扫描根目录、fork 炸弹、`mkfs`、写入块设备等）会被直接拒绝，开启自动授权也不例外。两者都只针对常见误操作，可以被轻易绕过（例如改写命令或通过 `python -c`），不能阻断攻击。
 - `HEPHAESTUS_PROJECT_ACCESS_OVERRIDE=true` 取消文件工具对 Project 目录与系统临时目录的限制，使其可访问任意路径。
 - `/interact auto-approve` 的自动授权保存在数据库的 Session 上，对所有 API 进程生效，**重启后仍然有效**，直到 `/interact cancel-auto-approve`。
 - `HEPHAESTUS_CLAUDE_CODE_ENABLED=true`（`.env.example` 与默认 Concierge 已启用）允许模型通过 Claude Code CLI 在 Project 目录中编辑文件。`HEPHAESTUS_CLAUDE_CODE_ALLOW_SKIP_PERMISSIONS=true` 时 `execute` 回合跳过 Claude Code 自身的授权；**工作流运行无论该开关如何都会跳过授权**。

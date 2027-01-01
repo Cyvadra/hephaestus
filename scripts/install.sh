@@ -15,7 +15,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 
-min_go=1.26.10
+min_go=1.26.12
 min_node=22
 
 start=1
@@ -169,19 +169,19 @@ install_system_packages() {
 	need_sudo
 	if command -v apt-get >/dev/null 2>&1; then
 		"${sudo[@]}" env DEBIAN_FRONTEND=noninteractive apt-get update -y
-		"${sudo[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y git make curl ca-certificates tar xz-utils netcat-openbsd
+		"${sudo[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y git make curl ca-certificates tar xz-utils netcat-openbsd util-linux
 	elif command -v dnf >/dev/null 2>&1; then
-		"${sudo[@]}" dnf install -y git make curl ca-certificates tar xz nmap-ncat
+		"${sudo[@]}" dnf install -y git make curl ca-certificates tar xz nmap-ncat util-linux
 	elif command -v yum >/dev/null 2>&1; then
-		"${sudo[@]}" yum install -y git make curl ca-certificates tar xz nmap-ncat
+		"${sudo[@]}" yum install -y git make curl ca-certificates tar xz nmap-ncat util-linux
 	elif command -v pacman >/dev/null 2>&1; then
-		"${sudo[@]}" pacman -Sy --needed --noconfirm git make curl ca-certificates tar xz openbsd-netcat
+		"${sudo[@]}" pacman -Sy --needed --noconfirm git make curl ca-certificates tar xz openbsd-netcat util-linux
 	elif command -v zypper >/dev/null 2>&1; then
-		"${sudo[@]}" zypper --non-interactive install git make curl ca-certificates tar xz netcat-openbsd
+		"${sudo[@]}" zypper --non-interactive install git make curl ca-certificates tar xz netcat-openbsd util-linux
 	elif command -v apk >/dev/null 2>&1; then
-		"${sudo[@]}" apk add --no-cache bash git make curl ca-certificates tar xz netcat-openbsd
+		"${sudo[@]}" apk add --no-cache bash git make curl ca-certificates tar xz netcat-openbsd util-linux
 	else
-		die "no supported package manager found; install git, make, curl, tar, xz and nc yourself"
+		die "no supported package manager found; install git, make, curl, tar, xz, nc and flock yourself"
 	fi
 }
 
@@ -313,7 +313,7 @@ install_pm2() {
 step "Checking dependencies"
 
 missing_system=()
-for command in git make curl tar nc; do
+for command in git make curl tar nc flock; do
 	command -v "$command" >/dev/null 2>&1 || missing_system+=("$command")
 done
 [[ $os == linux ]] && ! command -v xz >/dev/null 2>&1 && missing_system+=(xz)

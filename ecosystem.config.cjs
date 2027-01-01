@@ -29,7 +29,8 @@ const proxyEnv = PROXY_URL
   : {}
 
 // The API runs in two blue/green slots so a deploy can start the new build
-// beside the old one: both bind the address with SO_REUSEPORT, then
+// beside the old one: it takes over the listening socket through the handoff
+// socket (SO_REUSEPORT is the fallback), then
 // scripts/deploy.sh sends the old slot SIGUSR2. It stops accepting traffic,
 // finishes its running sessions, and exits 0, which stop_exit_codes keeps
 // PM2 from treating as a crash. Each slot runs its own binary so building
