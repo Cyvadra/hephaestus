@@ -3,19 +3,19 @@ module github.com/Cyvadra/hephaestus
 go 1.26.12
 
 require (
-	github.com/6tail/lunar-go v1.4.7
+	github.com/6tail/lunar-go v1.5.0
 	github.com/BurntSushi/toml v1.6.0
 	github.com/Cyvadra/ds4 v0.5.1
 	github.com/ProgramCX/GoQQBot v0.0.0
-	github.com/chromedp/chromedp v0.24.0
-	github.com/creack/pty v1.1.24
+	github.com/chromedp/chromedp v0.25.0
+	github.com/creack/pty v1.1.25
 	github.com/deminzhang/qimen-go v0.0.10-0.20260611034756-4d3f58fa0f40
-	github.com/expr-lang/expr v1.18.1
-	github.com/gin-gonic/gin v1.12.0
+	github.com/expr-lang/expr v1.18.2
+	github.com/gin-gonic/gin v1.13.0
 	github.com/glebarez/sqlite v1.11.0
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
-	github.com/jackc/pgx/v5 v5.13.0
+	github.com/jackc/pgx/v5 v5.14.1
 	github.com/joho/godotenv v1.5.1
 	github.com/liuzl/gocc v0.0.0-20231231122217-0372e1059ca5
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
@@ -23,15 +23,17 @@ require (
 	github.com/swaggo/files v1.0.1
 	github.com/swaggo/gin-swagger v1.6.1
 	github.com/swaggo/swag v1.16.6
-	golang.org/x/net v0.64.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/net v0.65.0
+	golang.org/x/sys v0.51.0
 	gopkg.in/yaml.v3 v3.0.1
 	gorm.io/datatypes v1.2.7
 	gorm.io/driver/postgres v1.6.3
 	gorm.io/gorm v1.31.2
 )
 
-require golang.org/x/image v0.45.0
+require golang.org/x/image v0.49.0
+
+require github.com/kr/text v0.2.0 // indirect
 
 replace github.com/ProgramCX/GoQQBot => github.com/Cyvadra/GoQQBot v0.0.0-20261225062551-54901a5e51b5
 
@@ -43,7 +45,7 @@ require (
 	github.com/bytedance/gopkg v0.1.4 // indirect
 	github.com/bytedance/sonic v1.15.3 // indirect
 	github.com/bytedance/sonic/loader v0.5.2 // indirect
-	github.com/chromedp/cdproto v0.160.1 // indirect
+	github.com/chromedp/cdproto v0.162.7 // indirect
 	github.com/cloudwego/base64x v0.1.7 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.15 // indirect
@@ -68,7 +70,7 @@ require (
 	github.com/goccy/go-yaml v1.19.2 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
-	github.com/jackc/puddle/v2 v2.2.3 // indirect
+	github.com/jackc/puddle/v2 v2.2.4 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/jinzhu/now v1.1.5 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
@@ -90,12 +92,12 @@ require (
 	go.mongodb.org/mongo-driver/v2 v2.9.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/arch v0.31.0 // indirect
-	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/exp v0.0.0-20260908205506-85c1c2202aba // indirect
-	golang.org/x/mod v0.42.0 // indirect
+	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
-	golang.org/x/tools v0.52.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
+	golang.org/x/tools v0.53.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	gorm.io/driver/mysql v1.6.0 // indirect
 	modernc.org/libc v1.75.7 // indirect
