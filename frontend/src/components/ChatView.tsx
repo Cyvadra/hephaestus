@@ -1,5 +1,5 @@
 import { startIdleDiscovery } from '../lib/idleDiscovery'
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, useSyncExternalStore, type Dispatch, type DragEvent, type SetStateAction } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, useSyncExternalStore, type Dispatch, type DragEvent, type SetStateAction } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ArrowDown, ChevronDown, ChevronUp, UploadCloud, Zap } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -8,10 +8,11 @@ import { streamBtwQuestion, streamContinue, streamMessage, streamRegenerate, str
 import type { ChatMessage, ChatRun, ConciergeItem, GenerationOptions, HistorySummary, InteractionRequest, PermissionInteractionRequest, QuestionsInteractionRequest, ReasoningEffort, ReplayedMessage, SendMessageResponse, Session, SessionGoal, SessionTarget, SteeringMode, StreamToolCall, SubagentRunDetail, SummarizeDirection, UploadResult } from '../api/types'
 import { activePath, buildById, buildChildrenMap } from '../lib/tree'
 import { parseBtwCommand, type BtwAnswer } from '../lib/btw'
-import { summariesByItem } from '../lib/summaries'
+import { summaryId, summarySpans, transcriptRows } from '../lib/summaries'
+import { groupToolChains } from '../lib/transcript'
 import GoalBar from './GoalBar'
-import SummaryDivider from './SummaryDivider'
-import SummaryResultCard, { type SummaryResult } from './SummaryResultCard'
+import SummaryCard from './SummaryCard'
+import HistoryViewSwitch, { type HistoryView } from './HistoryViewSwitch'
 import MessageBubble from './MessageBubble'
 import BtwAnswerCard from './BtwAnswerCard'
 import Composer from './Composer'
@@ -28,6 +29,7 @@ import { optimisticMessageRedundant, sendOwnsSession } from '../lib/optimisticMe
 import i18n from '../i18n'
 
 const WIDE_CHAT_HISTORY_STORAGE_KEY = 'hephaestus.wideChatHistory'
+const HISTORY_VIEW_STORAGE_KEY = 'hephaestus.historyView'
 const HISTORY_NAV_TOP_THRESHOLD = 120
 const HISTORY_NAV_BOTTOM_THRESHOLD = 900
 const HISTORY_NAV_UNLOCK_DISTANCE = 48
@@ -41,6 +43,14 @@ interface UserMessageNavigationItem {
   id: number
   summary: string
   index: number
+}
+
+/** A summary that a command just created. */
+interface SummaryResult {
+  /** The session whose context the summary is part of. */
+  sessionId: number
+  outcome: string
+  text: string
 }
 
 interface PendingSteering {
@@ -64,6 +74,25 @@ function summarizeUserMessage(content: string): string {
 
 function messageScrollTop(pane: HTMLElement, message: HTMLElement): number {
   return message.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop
+}
+
+/** A row of the transcript and its distance from the top of the pane. */
+interface ScrollAnchor {
+  messageId?: number
+  summaryId?: string
+  top: number
+}
+
+// The row at the top of the pane, which is the one being read.
+function readingAnchor(pane: HTMLElement): ScrollAnchor | null {
+  const paneTop = pane.getBoundingClientRect().top
+  for (const row of pane.querySelectorAll<HTMLElement>('[data-row-message-id],[data-summary-id]')) {
+    const rect = row.getBoundingClientRect()
+    if (rect.bottom - paneTop <= HISTORY_NAV_TARGET_OFFSET) continue
+    const { rowMessageId, summaryId: id } = row.dataset
+    return { messageId: rowMessageId == null ? undefined : Number(rowMessageId), summaryId: id, top: rect.top - paneTop }
+  }
+  return null
 }
 
 interface Props {
@@ -204,6 +233,9 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   const [forking, setForking] = useState(false)
   const [commandResponse, setCommandResponse] = useState<{ sessionId: number; text: string } | null>(null)
   const [summaryResult, setSummaryResult] = useState<SummaryResult | null>(null)
+  const [historyView, setHistoryView] = useState<HistoryView>(() => localStorage.getItem(HISTORY_VIEW_STORAGE_KEY) === 'full' ? 'full' : 'condensed')
+  // Spans folded or unfolded on their own, against the chosen view.
+  const [foldOverrides, setFoldOverrides] = useState<ReadonlyMap<string, boolean>>(new Map())
   const [replayedMessages, setReplayedMessages] = useState<ReplayedMessage[]>([])
   const [commandHelp, setCommandHelp] = useState<string | null>(null)
   const [commandHelpLoading, setCommandHelpLoading] = useState(false)
@@ -265,6 +297,10 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   // `draft:<project>\0<concierge>`), so async loads cannot clobber the user's
   // choices and a draft cannot inherit the previous session's values.
   const optionsOwnerRef = useRef<string | null>(null)
+  // The summaries last loaded, to recognize those a turn adds.
+  const loadedSummariesRef = useRef<{ sessionId: number; leaf: number | null; ids: Set<string> } | null>(null)
+  const scrollAnchorRef = useRef<ScrollAnchor | null>(null)
+  const shownSummaryResultRef = useRef<SummaryResult | null>(null)
   const createdSessionRef = useRef<number | null>(null)
   const cancelledTitleEditRef = useRef(false)
   const lockedUserMessageIdRef = useRef<number | null>(null)
@@ -332,6 +368,9 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     setSummarizingMessageId(null)
     setAttachedSummarize(false)
     setSummaries([])
+    setFoldOverrides(new Map())
+    loadedSummariesRef.current = null
+    scrollAnchorRef.current = null
     // Summarizing up to a message opens the new session with its result.
     setSummaryResult(result => result?.sessionId === sessionId ? result : null)
     setGoal(null)
@@ -385,7 +424,19 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     setMessages(h.messages)
     loadedHistoryRef.current = { sessionId: targetSessionId, messages: h.messages }
     composerDrafts.reconcile(draftKey(targetSessionId, null), h.messages)
-    setSummaries(h.summaries ?? [])
+    const loadedSummaries = h.summaries ?? []
+    const leaf = preserveBranch && selectedBranchRef.current ? selectedLeafRef.current : h.session.ActiveLeafMessageID
+    const known = loadedSummariesRef.current
+    loadedSummariesRef.current = { sessionId: targetSessionId, leaf, ids: new Set(loadedSummaries.map(summaryId)) }
+    const added = known?.sessionId === targetSessionId ? loadedSummaries.map(summaryId).filter(id => !known.ids.has(id)) : []
+    // Automatic compaction must not fold messages away from someone reading
+    // them. Another branch brings its own summaries, which are not new.
+    if (added.length > 0 && !stuckRef.current && messagesPaneRef.current
+      && activePath(leaf, buildById(h.messages)).some(message => message.ID === known?.leaf)) {
+      scrollAnchorRef.current = readingAnchor(messagesPaneRef.current)
+      setFoldOverrides(current => new Map([...current, ...added.map(id => [id, false] as const)]))
+    }
+    setSummaries(loadedSummaries)
     setGoal(h.goal ?? null)
     // Read at commit time: the run can be acknowledged while this request is in
     // flight, so a stale response must not retire the bubble early and a fresh
@@ -402,7 +453,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
       })
       optionsOwnerRef.current = owner
     }
-  }, [])
+  }, [stuckRef])
 
   const showCommandOutcome = useCallback((data: SendMessageResponse, targetSessionId: number) => {
     if (data.session_target && data.draft) composerDrafts.giveBack(draftKey(data.session_target.id, null), draftFromMessage(data.draft))
@@ -593,7 +644,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
     el.classList.add('message-highlighted')
     window.setTimeout(() => el.classList.remove('message-highlighted'), 2000)
     setSearchParams(params => { params.delete('highlight'); return params }, { replace: true })
-  }, [messages, searchParams, setSearchParams])
+  }, [messages, foldOverrides, searchParams, setSearchParams])
 
   const handleHeaderTitleSubmit = useCallback(async () => {
     if (resolvedSessionId == null) return
@@ -734,11 +785,80 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   const childrenMap = useMemo(() => buildChildrenMap(messages), [messages])
   const path = useMemo(() => activePath(localLeafId, buildById(messages)), [messages, localLeafId])
   const displayMessages = useMemo(() => groupToolChains(path), [path])
-  const itemSummaries = useMemo(() => summariesByItem(displayMessages, summaries), [displayMessages, summaries])
-  const lastAssistantIdx = useMemo(
-    () => displayMessages.map(item => item.message.Role).lastIndexOf('assistant'),
+  const spans = useMemo(() => summarySpans(path, summaries), [path, summaries])
+  const isFolded = useCallback((id: string) => foldOverrides.get(id) ?? historyView === 'condensed', [foldOverrides, historyView])
+  const rows = useMemo(() => transcriptRows(path, spans, isFolded), [path, spans, isFolded])
+  const lastAssistantId = useMemo(
+    () => displayMessages.findLast(item => item.message.Role === 'assistant')?.message.ID,
     [displayMessages],
   )
+  // Regenerating or continuing shows its progress in place of the message,
+  // unless that message is folded.
+  const progressMessageId = regeneratingMessageId ?? continuingMessageId
+  const progressInPlace = progressMessageId != null && rows.some(row => row.kind === 'message' && row.item.message.ID === progressMessageId)
+
+  const keepScrollPosition = useCallback((anchor: ScrollAnchor | null) => {
+    if (!stuckRef.current) scrollAnchorRef.current = anchor
+  }, [stuckRef])
+
+  const handleHistoryViewChange = useCallback((view: HistoryView) => {
+    if (messagesPaneRef.current) keepScrollPosition(readingAnchor(messagesPaneRef.current))
+    localStorage.setItem(HISTORY_VIEW_STORAGE_KEY, view)
+    setHistoryView(view)
+    setFoldOverrides(new Map())
+  }, [keepScrollPosition])
+
+  const handleFoldedChange = useCallback((id: string, folded: boolean) => {
+    const pane = messagesPaneRef.current
+    const card = pane?.querySelector(`[data-summary-id="${id}"]`)
+    setStuck(false)
+    if (pane && card) {
+      // The messages appear above the card, so leave room to see them.
+      const top = card.getBoundingClientRect().top - pane.getBoundingClientRect().top
+      scrollAnchorRef.current = { summaryId: id, top: folded ? top : Math.max(top, pane.clientHeight / 2) }
+    }
+    setFoldOverrides(current => new Map(current).set(id, folded))
+  }, [setStuck])
+
+  // Restores the reading position after spans were folded or unfolded.
+  useLayoutEffect(() => {
+    const anchor = scrollAnchorRef.current
+    const pane = messagesPaneRef.current
+    scrollAnchorRef.current = null
+    if (!anchor || !pane) return
+    const find = (id: string) => pane.querySelector(`[data-summary-id="${id}"]`)
+    let row = anchor.summaryId != null ? find(anchor.summaryId) : pane.querySelector(`[data-row-message-id="${anchor.messageId}"]`)
+    let top = anchor.top
+    if (!row) {
+      // The row was folded, so its summary takes the place it was read at.
+      const index = path.findIndex(message => message.ID === anchor.messageId)
+      const span = spans.find(span => index >= span.start && index < span.end)
+      row = span ? find(span.id) : null
+      top = Math.max(top, HISTORY_NAV_TARGET_OFFSET)
+    }
+    if (row) pane.scrollTop += row.getBoundingClientRect().top - pane.getBoundingClientRect().top - top
+  }, [path, rows, spans])
+
+  // Brings a summary that a command just created into view.
+  const resultSummaryId = summaryResult?.sessionId === resolvedSessionId
+    ? spans.findLast(span => span.summary.content === summaryResult?.text)?.id
+    : undefined
+  useLayoutEffect(() => {
+    const pane = messagesPaneRef.current
+    if (resultSummaryId == null || shownSummaryResultRef.current === summaryResult || !pane) return
+    const card = pane.querySelector<HTMLElement>(`[data-summary-id="${resultSummaryId}"]`)
+    if (!card) return
+    shownSummaryResultRef.current = summaryResult
+    setStuck(false)
+    pane.scrollTop = messageScrollTop(pane, card) - HISTORY_NAV_TARGET_OFFSET
+  }, [resultSummaryId, rows, setStuck, summaryResult])
+
+  // Unfolds the span that holds the message a search result links to.
+  useEffect(() => {
+    const index = path.findIndex(message => String(message.ID) === searchParams.get('highlight'))
+    const span = spans.find(span => index >= span.start && index < span.end)
+    if (span && isFolded(span.id)) setFoldOverrides(current => new Map(current).set(span.id, false))
+  }, [isFolded, path, searchParams, spans])
 
   const dismissBtwAnswer = useCallback(() => {
     btwAbortRef.current?.abort()
@@ -791,8 +911,8 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
   }, [resolvedSessionId, localLeafId, t, setStuck])
 
   const userMessageNavigationItems = useMemo(() => {
-    const items: UserMessageNavigationItem[] = displayMessages
-      .filter(item => item.message.Role === 'user')
+    const items: UserMessageNavigationItem[] = rows
+      .flatMap(row => row.kind === 'message' && row.item.message.Role === 'user' ? [row.item] : [])
       .map((item, index) => ({
         id: item.message.ID,
         summary: summarizeUserMessage(item.message.Content),
@@ -806,7 +926,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
       })
     }
     return items
-  }, [displayMessages, optimisticUserMessage])
+  }, [rows, optimisticUserMessage])
   const userMessageNavigationRef = useRef(userMessageNavigationItems)
   userMessageNavigationRef.current = userMessageNavigationItems
 
@@ -863,7 +983,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
 
   useLayoutEffect(() => {
     syncScrollNavigation()
-  }, [messages, localLeafId, optimisticUserMessage, syncScrollNavigation])
+  }, [messages, rows, localLeafId, optimisticUserMessage, syncScrollNavigation])
 
   useEffect(() => {
     const pane = messagesPaneRef.current
@@ -1466,7 +1586,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
       <header
         className="chat-header"
         onDoubleClick={event => {
-          if (event.target instanceof Element && event.target.closest('.chat-history-navigation')) return
+          if (event.target instanceof Element && event.target.closest('.chat-history-navigation, .history-view-switch')) return
           handleChatHeaderDoubleClick()
         }}
       >
@@ -1505,6 +1625,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
             <span>{conciergeNickname}</span>
           </div>
         </div>
+        {(previousUserMessage || spans.length > 0) && <div className="chat-header-actions">
         {previousUserMessage && (
           <div className="chat-history-navigation">
             <button
@@ -1527,7 +1648,11 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
             </button>
           </div>
         )}
+        {spans.length > 0 && <HistoryViewSwitch view={historyView} onChange={handleHistoryViewChange} />}
+        </div>}
       </header>
+      {/* The header is hidden on narrow screens. */}
+      {spans.length > 0 && <div className="history-view-bar"><HistoryViewSwitch view={historyView} onChange={handleHistoryViewChange} /></div>}
       <div className={'messages-region' + (wideChatHistory && !isNewSession ? ' wide-chat-history' : '')}>
         <div className="messages-pane" ref={messagesPaneRef} onScroll={handlePaneScroll}
           onWheel={releaseNavigationSelection} onTouchMove={releaseNavigationSelection}
@@ -1572,9 +1697,26 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
             )}
           </div>
         ) : (
-          displayMessages.map((item, idx) => (
-            <Fragment key={item.message.ID}>
-              {regeneratingMessageId === item.message.ID || continuingMessageId === item.message.ID ? (
+          rows.map(row => {
+            if (row.kind === 'summary') {
+              return (
+                <SummaryCard
+                  key={row.id}
+                  id={row.id}
+                  summary={row.summary}
+                  count={row.count}
+                  folded={row.folded}
+                  outcome={row.id === resultSummaryId ? summaryResult?.outcome : undefined}
+                  onBeforeResize={() => setStuck(false)}
+                  onFoldedChange={folded => handleFoldedChange(row.id, folded)}
+                />
+              )
+            }
+            const { item } = row
+            const isLastAssistant = item.message.ID === lastAssistantId
+            return (
+            <div key={item.message.ID} className={row.condensed ? 'condensed-message' : undefined} data-row-message-id={item.message.ID}>
+              {progressMessageId === item.message.ID ? (
                 <div className="message-row assistant">
                   <GenerationProgress content={streamingText} activities={streamingActivities} onRespondToPermission={handlePermissionResponse} onRespondToQuestions={handleQuestionsResponse} authorizationMode={authorizationMode} onAutoApprovePermission={handleAutomaticPermissionApproval} />
                 </div>
@@ -1606,19 +1748,19 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
                   readOnly={isSubagentSession}
                   // A turn is stored only once it ends, so every reply listed
                   // during a run is complete and safe to fork from.
-                  onFork={isSubagentSession || (idx === lastAssistantIdx && !streaming) ? undefined : () => void handleForkAtMessage(item.message.ID)}
-                  onRegenerate={!isSubagentSession && idx === lastAssistantIdx && !streaming ? () => handleRegenerate(item.message.ID) : undefined}
-                  onContinue={!isSubagentSession && item.message.ID === localLeafId && idx === lastAssistantIdx && !streaming && item.message.Content.trim() && (!item.message.ToolCalls || item.message.ToolCalls.length === 0)
+                  onFork={isSubagentSession || (isLastAssistant && !streaming) ? undefined : () => void handleForkAtMessage(item.message.ID)}
+                  onRegenerate={!isSubagentSession && isLastAssistant && !streaming ? () => handleRegenerate(item.message.ID) : undefined}
+                  onContinue={!isSubagentSession && item.message.ID === localLeafId && isLastAssistant && !streaming && item.message.Content.trim() && (!item.message.ToolCalls || item.message.ToolCalls.length === 0)
                     ? () => handleContinue(item.message.ID)
                     : undefined}
                   onSummarize={isSubagentSession ? undefined : direction => void handleSummarize(item.message.ID, direction)}
                   summarizeDisabled={streaming || editingMessageId != null}
-                  canSummarizeUpTo={idx > 0}
+                  canSummarizeUpTo={item.message.ID !== path[0]?.ID}
                 />
               )}
-              {itemSummaries.get(item.message.ID)?.map(summary => <SummaryDivider key={summary.last_message_id} summary={summary} />)}
-            </Fragment>
-          ))
+            </div>
+            )
+          })
         )}
         {optimisticUserMessage && (
           <div className="optimistic-message">
@@ -1634,7 +1776,7 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         {summarizingMessageId != null && (
           <div className="command-block" role="status">{t('chat.summarize.running')}</div>
         )}
-        {streaming && regeneratingMessageId == null && continuingMessageId == null && summarizingMessageId == null && (
+        {streaming && !progressInPlace && summarizingMessageId == null && (
           <div className="message-row assistant">
       <GenerationProgress content={streamingText} activities={streamingActivities} onRespondToPermission={handlePermissionResponse} onRespondToQuestions={handleQuestionsResponse} authorizationMode={authorizationMode} onAutoApprovePermission={handleAutomaticPermissionApproval} />
           </div>
@@ -1642,9 +1784,6 @@ export default function ChatView({ sessionId, project, draftConcierge, isChoosin
         {/* The /btw card always sits at the bottom of the transcript. */}
         {btwAnswer && (
           <BtwAnswerCard answer={btwAnswer} onDismiss={dismissBtwAnswer} />
-        )}
-        {summaryResult && summaryResult.sessionId === resolvedSessionId && (
-          <SummaryResultCard result={summaryResult} onDismiss={() => setSummaryResult(null)} />
         )}
         {commandResponse && commandResponse.sessionId === resolvedSessionId && (
           <div className="command-block">{commandResponse.text}</div>
@@ -1799,44 +1938,6 @@ function mergeToolActivity(current: StreamActivity[], sequence: number, incoming
     ? { ...existing, toolCall: updated }
     : activity,
   )
-}
-
-interface DisplayMessage {
-  message: ChatMessage
-  branchMessage?: ChatMessage
-  processMessages?: ChatMessage[]
-}
-
-function groupToolChains(path: ChatMessage[]): DisplayMessage[] {
-  const grouped: DisplayMessage[] = []
-
-  for (let index = 0; index < path.length;) {
-    const message = path[index]
-    if (message.Role !== 'assistant') {
-      grouped.push({ message })
-      index++
-      continue
-    }
-
-    let end = index + 1
-    while (end < path.length && path[end].Role !== 'user') end++
-    const replyChain = path.slice(index, end)
-    const hasTools = replyChain.some(item => item.Role === 'tool')
-    const finalAssistant = replyChain.findLast(item => item.Role === 'assistant')
-
-    if (hasTools && finalAssistant) {
-      grouped.push({
-        message: finalAssistant,
-        branchMessage: message,
-        processMessages: replyChain,
-      })
-    } else {
-      replyChain.forEach(item => grouped.push({ message: item }))
-    }
-    index = end
-  }
-
-  return grouped
 }
 
 function DetailList({ label, values }: { label: string; values?: string[] }) {
