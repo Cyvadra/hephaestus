@@ -131,7 +131,9 @@ func (s *Service) LoginWithProof(username string, timestamp int64, salt, digest,
 		s.mu.Unlock()
 		return "", nil, ErrInvalidCredentials
 	}
-	s.replays[replayKey] = now.Add(LoginWindow)
+	// Keep the entry for as long as the timestamp is accepted, which for one
+	// ahead of the server clock is longer than LoginWindow from now.
+	s.replays[replayKey] = issuedAt.Add(LoginWindow + time.Millisecond)
 	s.failures = nil
 	s.proof = nil
 	s.mu.Unlock()

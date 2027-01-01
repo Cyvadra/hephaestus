@@ -47,6 +47,24 @@ func TestLoginRejectsInvalidAndReplayedProof(t *testing.T) {
 	}
 }
 
+func TestLoginRejectsReplayOfFutureTimestamp(t *testing.T) {
+	svc := newTestService(t)
+	now := time.Date(2026, 8, 17, 12, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return now }
+	salt := "0123456789abcdef0123456789abcdef"
+	issuedAt := now.Add(LoginWindow)
+	digest := loginDigest("password", issuedAt.UnixMilli(), salt)
+	if _, err := svc.Login("admin", issuedAt.UnixMilli(), salt, digest); err != nil {
+		t.Fatal(err)
+	}
+	for _, elapsed := range []time.Duration{LoginWindow + time.Second, 2 * LoginWindow} {
+		svc.now = func() time.Time { return now.Add(elapsed) }
+		if _, err := svc.Login("admin", issuedAt.UnixMilli(), salt, digest); err != ErrInvalidCredentials {
+			t.Fatalf("replay after %s error = %v", elapsed, err)
+		}
+	}
+}
+
 func TestLoginRequiresProofOfWorkAfterExcessFailures(t *testing.T) {
 	svc := newTestService(t)
 	now := time.Date(2026, 8, 17, 12, 0, 0, 0, time.UTC)

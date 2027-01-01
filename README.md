@@ -59,13 +59,13 @@ Every turn is driven by one Agent Runner: call the model, parse tool calls, exec
 
 Each session stores the full message tree; the active branch is determined by `active_leaf_message_id`. Editing, regenerating, and continuing from an older message all create branches you can revisit instead of overwriting records. When context nears the model window, the platform compresses older history while keeping recent raw messages and the key information needed to continue.
 
-All sessions and messages are full-text searchable: the web UI offers cross-session search, and the model can find and read old conversations itself through the `chat_history` tool group. Search needs no vector database; on PostgreSQL it is accelerated by a `pg_trgm` index, and SQLite works too.
+Sessions and messages are full-text searchable within a Project: the web UI searches across all of the current Project's sessions, and the model can find and read old conversations itself through the `chat_history` tool group. Search needs no vector database; on PostgreSQL it is accelerated by a `pg_trgm` index, and SQLite works too.
 
 ### Steer while running; interruptions lose nothing
 
 While the agent is running a multi-step tool sequence, you don't have to wait or stop the whole turn:
 
-- **Steering**: use `/steer <text>` or the steering control in the UI to add an instruction, injected at the next tool-call boundary. `normal` mode lets the current tool finish; `aggressive` mode skips the pending tool calls so the model reads your new instruction first.
+- **Steering**: use `/steer <text>` or the steering control in the UI to add an instruction, injected at the next tool-call boundary. `normal` mode lets the current tool finish; `aggressive` mode skips the pending tool calls and, after a 3-second grace period, interrupts any tool still running (SIGTERM, then SIGKILL for shell commands), so the model reads your new instruction first.
 - **Interruption preservation**: on `/stop` or a dropped connection, visible content already generated and completed tool exchanges are saved; the reply is marked incomplete and can be continued later. If the active branch changed meanwhile, the result is kept as an accessible inactive branch.
 - **Reliable shutdown**: cancellation cascades down subagent chains; if a run still ignores cancellation after a grace period, the platform force-terminates it so the session never stays stuck in `running`.
 
@@ -111,7 +111,7 @@ cd hephaestus
 ./scripts/install.sh
 ```
 
-The installer installs anything missing — git, make, curl, nc and flock through your package manager (Homebrew on macOS, which must already be installed), Go and Node.js from their official tarballs on Linux, and PM2 through npm, with mainland China mirrors as a fallback. It then asks for your settings (login, model provider, web fetch, optional search providers and QQ bot, optional proxy), infers location and timezone from the system timezone, generates `.env` with a random JWT secret and `600` permissions, then builds and starts both services under PM2 and optionally registers them to start at boot.
+The installer installs anything missing — git, make, curl, nc and flock through your package manager (Homebrew on macOS, which must already be installed), Go and Node.js from their official tarballs on Linux, and PM2 through npm, with mainland China mirrors as a fallback. It also offers to install Chrome or Chromium for local web fetching (optional; installed without asking with `--yes`). It then asks for your settings (login, model provider, web fetch, optional search providers and QQ bot, optional proxy), infers location and timezone from the system timezone, generates `.env` with a random JWT secret and `600` permissions, then builds and starts both services under PM2 and optionally registers them to start at boot.
 
 | Option | Effect |
 | --- | --- |
@@ -291,7 +291,7 @@ The backend reads its configuration from the environment. When a `.env` file exi
 | `HEPHAESTUS_AUTH_PASSWORD` | required | Single-user login password; stored in plaintext in `.env` by design, so restrict file permissions. |
 | `HEPHAESTUS_JWT_SECRET` | required | JWT signing secret of at least 32 bytes; do not reuse the login password. |
 | `HEPHAESTUS_DATABASE_URL` | required | Sessions, history, configuration, and run data; `sqlite://./data/hephaestus.db` works locally. |
-| `HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY` | required unless a local or Anthropic model is set | Enables DeepSeek, DeepSeek web search, and LLM-based web content condensing. |
+| `HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY` | required unless a local or Anthropic model is set | Enables DeepSeek models (over the Anthropic Messages API at `https://api.deepseek.com/anthropic`), DeepSeek web search, and DeepSeek as a web fetch provider. |
 | `HEPHAESTUS_DEFAULT_LOCAL_MODEL_URL` | none | OpenAI-compatible local model server URL. |
 | `HEPHAESTUS_DEFAULT_LOCAL_MODEL_API_KEY` | none | Optional API key for the local model server. |
 | `HEPHAESTUS_DEFAULT_ANTHROPIC_URL` | none | Anthropic Messages API server URL without `/v1`, e.g. `https://api.anthropic.com`. |
@@ -370,7 +370,7 @@ The last one is a backstop: every streaming delta writes a `chat_run_events` row
 
 Most variables are read once at startup, so changing them needs a restart. Two groups can also be managed under **Configuration → System settings**, stored in the database and applied as soon as they are saved:
 
-- **LLM providers** replace the `.env` backend of the same protocol (`deepseek`, `openai` for `HEPHAESTUS_DEFAULT_LOCAL_MODEL_*`, or `anthropic`) while enabled. One provider per protocol can be enabled; enabling another switches to it, and disabling it returns to `.env`. A saved change takes over once the models of the new backends have been listed, or after at most 10 seconds per backend; until then requests use the previous ones, and requests under way finish there. A `deepseek` base URL must not end in `/v1`, and its server must support the `/beta` route; if that server does not offer `deepseek-flash`, set the provider's default model, which serves internal calls (compression, summaries, job triggers) and identities without a `preferred_model`. An `anthropic` base URL must not end in `/v1` either. A record holds the *name* of the variable containing its key, which must match `HEPHAESTUS_..._API_KEY` and be set in `.env`; adding or changing a key still needs a restart. DeepSeek web search and web fetch keep using `HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY`.
+- **LLM providers** replace the `.env` backend of the same protocol (`deepseek`, `openai` for `HEPHAESTUS_DEFAULT_LOCAL_MODEL_*`, or `anthropic`) while enabled. One provider per protocol can be enabled; enabling another switches to it, and disabling it returns to `.env`. A saved change takes over once the models of the new backends have been listed, or after at most 10 seconds per backend; until then requests use the previous ones, and requests under way finish there. A `deepseek` provider uses the Anthropic Messages API when its base URL is blank (the official API) or ends in `/anthropic`, and Chat Completions otherwise, so `https://api.deepseek.com` selects Chat Completions on the official API. Model discovery and continuing an interrupted reply always use the URL without `/anthropic`. The base URL must not end in `/v1`, and its server must support the `/beta` route; if that server does not offer `deepseek-flash`, set the provider's default model, which serves internal calls (compression, summaries, job triggers) and identities without a `preferred_model`. An `anthropic` base URL must not end in `/v1` either. A record holds the *name* of the variable containing its key, which must match `HEPHAESTUS_..._API_KEY` and be set in `.env`; adding or changing a key still needs a restart. DeepSeek web search and web fetch keep using `HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY`.
 - **Claude Code profiles** pair a settings file with a default model and a model list. New sessions use the profile named in the `profile` argument of `claude_code_run`, else the default profile, else the variables below. A session keeps the settings file and model it was created with, including across restarts, so editing a profile affects new sessions only; once a profile is deleted, its sessions cannot continue. Sessions without a profile follow the variables below: when the settings file there changes, they also switch to the model configured there.
 
 Variables these settings can override start with `HEPHAESTUS_DEFAULT_`; editing one has no effect while a record overrides it. No other variable is affected by System settings.
@@ -429,11 +429,11 @@ Turns that start automatically after a turn sent from QQ (goal continuations, ba
 
 With `HEPHAESTUS_SHELL_BACKEND=ssh`, the existing `shell` tool runs remotely with the same name and parameters. The service uses the system `ssh` command with `BatchMode=yes`; configure authentication, host keys, ports, and `ProxyJump` via `~/.ssh/config` or an SSH agent before starting.
 
-For a Project named `default`, the local file workspace and the remote shell workspace are intentionally separate:
+For the built-in Project `default-workspace`, the local file workspace and the remote shell workspace are intentionally separate:
 
 ```text
-Local:  <HEPHAESTUS_PROJECTS_ROOT>/default
-Remote: <HEPHAESTUS_SHELL_SSH_PROJECTS_ROOT>/default
+Local:  <HEPHAESTUS_PROJECTS_ROOT>/default-workspace
+Remote: <HEPHAESTUS_SHELL_SSH_PROJECTS_ROOT>/default-workspace
 ```
 
 Create and prepare the remote directory before enabling this. The SSH shell does not sync local Project files, uploads, or `AGENTS.md`; file tools still access the local Project. A relative `working_directory` is relative to the remote Project, and absolute paths are remote absolute paths. By default only the current remote Project and `/tmp` are allowed; set `HEPHAESTUS_PROJECT_ACCESS_OVERRIDE=true` to allow other remote paths.

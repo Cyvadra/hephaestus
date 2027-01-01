@@ -200,8 +200,8 @@ var (
 	maxTokensRangePattern = regexp.MustCompile(`(?i)valid range of max_tokens is\s*\[\s*\d+\s*,\s*(\d+)\s*\]`)
 )
 
-// newDS4Client builds the underlying client with every provider pinned to the
-// wire protocol hephaestus expects. ds4 v0.4 defaults to ProtocolAuto, which
+// newClient creates a Client whose ds4 client has every provider pinned to the
+// wire protocol hephaestus expects. ds4 defaults to ProtocolAuto, which
 // probes Anthropic and Responses endpoints on first use; these callers (and
 // their configured endpoints) speak the protocols they were set up for, so
 // probing would add failing requests and delay.
@@ -213,11 +213,6 @@ var (
 // connection reset, TLS handshake timeout, or retryable HTTP status while
 // establishing a request does not fail the turn; streams that have already
 // opened are not retried.
-func newDS4Client(apiKey string) *ds4.Client {
-	return newClient(apiKey).ds4
-}
-
-// newClient wraps the client described at newDS4Client.
 func newClient(apiKey string) *Client {
 	retries := &atomic.Int32{}
 	retries.Store(DefaultMaxRetries)
@@ -350,6 +345,7 @@ func (c *Client) CallStream(ctx context.Context, identity registry.Identity, mes
 // ContinueStream expands an assistant message using ds4's chat prefix-
 // completion API. messages must exclude prefix, which is appended as the
 // final assistant response before Continue marks it as the request prefix.
+// DeepSeek offers this only over Chat Completions, which ds4 then uses.
 // The provider rejects function calls with prefixes, so tools are disabled
 // for this continuation request only. Its beta endpoint also rejects prior
 // tool-call messages, so those history entries are excluded for this request.
@@ -766,6 +762,18 @@ func applyThinking(b *ds4.ChatBuilder, effort string) {
 	b.ReasoningEffort(effort)
 }
 
+// objectArguments returns arguments as a JSON object. The Messages API carries
+// them as one, so a call cut off while it was generated would otherwise fail
+// every later request of its session.
+func objectArguments(arguments string) string {
+	var object map[string]json.RawMessage
+	if strings.TrimSpace(arguments) == "" || json.Unmarshal([]byte(arguments), &object) == nil && object != nil {
+		return arguments
+	}
+	wrapped, _ := json.Marshal(map[string]string{"invalid_arguments": arguments})
+	return string(wrapped)
+}
+
 func store2ds4(m store.ChatMessage) ds4.Message {
 	msg := ds4.Message{
 		Role:             m.Role,
@@ -777,6 +785,9 @@ func store2ds4(m store.ChatMessage) ds4.Message {
 	// message, tool_calls included, or the API can reject the next call.
 	if len(m.ToolCalls) > 0 {
 		_ = json.Unmarshal(m.ToolCalls, &msg.ToolCalls)
+		for i := range msg.ToolCalls {
+			msg.ToolCalls[i].Function.Arguments = objectArguments(msg.ToolCalls[i].Function.Arguments)
+		}
 	}
 	return msg
 }

@@ -34,14 +34,15 @@ type createSessionRequest struct {
 	Plugins    []string `json:"plugins"`
 	// AutoApprove seeds the session's authorization policy, so a client can
 	// start a session in "allow all" mode instead of changing it afterwards.
-	// Like every other auto-approve change it belongs to the current runtime.
+	// Like every other auto-approve change it is saved with the session and
+	// survives restarts.
 	AutoApprove bool `json:"auto_approve"`
 }
 
 // createSession godoc
 //
 //	@Summary		Create a session
-//	@Description	Creates a new Session from the named Concierge's current settings. auto_approve seeds the session's runtime authorization policy.
+//	@Description	Creates a new Session from the named Concierge's current settings. auto_approve seeds the session's authorization policy, which is saved with the session and survives restarts.
 //	@Tags			sessions
 //	@Accept			json
 //	@Produce		json

@@ -23,6 +23,11 @@ import (
 	"gorm.io/datatypes"
 )
 
+// newDS4Client returns a client for stub servers, which speak Chat Completions.
+func newDS4Client(apiKey string) *ds4.Client {
+	return NewWithBaseURL(apiKey, ds4.DefaultBaseURL).ds4
+}
+
 func TestCallStreamReturnsOnFinishReasonWithoutDoneOrEOF(t *testing.T) {
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -132,8 +137,7 @@ func TestCallStreamRetriesStreamSilentBeforeFirstChunk(t *testing.T) {
 			}))
 			defer server.Close()
 
-			client := newClient("test").WithStreamIdleTimeout(200 * time.Millisecond).WithMaxRetries(test.retries)
-			client.ds4.WithBaseURL(server.URL)
+			client := NewWithBaseURL("test", server.URL).WithStreamIdleTimeout(200 * time.Millisecond).WithMaxRetries(test.retries)
 			_, err := client.CallStream(context.Background(), registry.Identity{}, []store.ChatMessage{{Role: ds4.RoleUser, Content: "Hello"}}, nil, nil)
 			if !errors.Is(err, test.wantErr) {
 				t.Fatalf("CallStream() error = %v, want %v", err, test.wantErr)

@@ -155,7 +155,8 @@ func normalizeLLMProvider(v *LLMProvider) error {
 
 // checkLLMProvider rejects a save that could not work.
 func checkLLMProvider(v *LLMProvider) error {
-	// Interrupted replies continue through <base URL>/beta/chat/completions.
+	// Interrupted replies continue through <base URL>/beta/chat/completions,
+	// where the base URL excludes a trailing /anthropic.
 	if v.Protocol == ProtocolDeepSeek && strings.HasSuffix(v.BaseURL, "/v1") {
 		return fmt.Errorf("registry: llm provider %q: a deepseek base URL must not end in /v1, because the /beta route is resolved under it; use the openai protocol for servers without /beta", v.Name)
 	}

@@ -2,9 +2,9 @@ const path = require('node:path')
 
 const root = __dirname
 
-// Optional outbound proxy for the API process. Model providers and web tools
-// are the only components that make outbound requests; set HEPHAESTUS_PROXY_URL
-// before running `make deploy` when this host needs one. Nothing is injected
+// Optional outbound proxy for the API process, used by model providers, web
+// tools, and weather lookups. Set HEPHAESTUS_PROXY_URL in .env before running
+// `make deploy` when this host needs one. Nothing is injected
 // when it is unset, so the processes inherit the environment as-is. The API
 // process always reaches DeepSeek's official API (api.deepseek.com) and the
 // channels (QQ bot API, notification webhook) directly, whatever these

@@ -59,13 +59,13 @@ Session 从 Concierge 创建后拥有独立设置。你可以在不中断历史�
 
 会话保存完整消息树，当前活跃分支由 `active_leaf_message_id` 决定。编辑、重新生成和从旧消息继续对话都会形成可回看的分支，而非覆盖原记录。上下文接近模型窗口时，平台压缩较早历史，同时保留近期原始消息和可继续对话的关键信息。
 
-所有会话与消息都可全文检索：网页界面提供跨会话搜索，模型也可通过 `chat_history` 工具组自行查找和读取旧对话。检索不依赖向量数据库，PostgreSQL 下由 `pg_trgm` 索引加速，SQLite 同样可用。
+会话与消息可在 Project 内全文检索：网页界面可搜索当前 Project 的全部会话，模型也可通过 `chat_history` 工具组自行查找和读取旧对话。检索不依赖向量数据库，PostgreSQL 下由 `pg_trgm` 索引加速，SQLite 同样可用。
 
 ### 运行中可转向，中断不丢失
 
 Agent 正在执行多步工具调用时，你不必等它跑完或整轮停止：
 
-- **Steering**：用 `/steer <text>` 或界面中的转向控件追加指令，指令会在下一个工具调用边界注入。`normal` 模式让当前工具照常完成；`aggressive` 模式跳过即将执行的工具调用，让模型先读到你的新指令。
+- **Steering**：用 `/steer <text>` 或界面中的转向控件追加指令，指令会在下一个工具调用边界注入。`normal` 模式让当前工具照常完成；`aggressive` 模式跳过即将执行的工具调用，并在 3 秒宽限期后中断仍在运行的工具（Shell 命令先发送 SIGTERM，再发送 SIGKILL），让模型先读到你的新指令。
 - **中断保留**：`/stop` 或连接中断时，已生成的可见内容和已完成的工具交换都会保存，回复标记为未完成，之后可从该位置继续。若期间活跃分支已变化，结果会保留为可访问的非活跃分支。
 - **可靠收尾**：取消会沿子 Agent 链路级联；若某次运行在宽限期后仍未响应取消，平台会强制结束该运行，避免会话一直卡在 `running`。
 
@@ -91,7 +91,7 @@ Project 将会话、上传文件和工作目录组织在一起。模型可以在
 
 ## 快速开始
 
-全新的 macOS 或 Linux 机器可直接运行 `./scripts/install.sh`：它会自动安装缺失的依赖（Go、Node.js、PM2 等；macOS 需已安装 Homebrew，Linux 需 sudo），交互式生成 `.env`，并通过 PM2 启动服务。完成后访问 `http://127.0.0.1:5173`。
+全新的 macOS 或 Linux 机器可直接运行 `./scripts/install.sh`：它会自动安装缺失的依赖（Go、Node.js、PM2 等；macOS 需已安装 Homebrew，Linux 需 sudo），询问是否安装用于本地网页抓取的 Chrome/Chromium（可选；使用 `--yes` 时直接安装），交互式生成 `.env`，并通过 PM2 启动服务。完成后访问 `http://127.0.0.1:5173`。
 
 | 选项 | 作用 |
 | --- | --- |
@@ -278,7 +278,7 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 | `HEPHAESTUS_AUTH_PASSWORD` | 必需 | 单用户登录密码；按设计以明文保存在 `.env`，请限制文件权限。 |
 | `HEPHAESTUS_JWT_SECRET` | 必需 | 至少 32 字节的 JWT 签名密钥；不要复用登录密码。 |
 | `HEPHAESTUS_DATABASE_URL` | 必需 | 会话、历史、配置和运行数据；本地可用 `sqlite://./data/hephaestus.db`。 |
-| `HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY` | 未配置本地模型或 Anthropic 时必需 | 启用 DeepSeek、DeepSeek 网页搜索与基于 LLM 的网页内容压缩。 |
+| `HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY` | 未配置本地模型或 Anthropic 时必需 | 启用 DeepSeek 模型（经由 `https://api.deepseek.com/anthropic` 的 Anthropic Messages API）、DeepSeek 网页搜索，以及以 DeepSeek 作为网页抓取实现。 |
 | `HEPHAESTUS_DEFAULT_LOCAL_MODEL_URL` | 无 | OpenAI-compatible 本地模型服务地址。 |
 | `HEPHAESTUS_DEFAULT_LOCAL_MODEL_API_KEY` | 无 | 本地模型服务的可选 API Key。 |
 | `HEPHAESTUS_DEFAULT_ANTHROPIC_URL` | 无 | Anthropic Messages API 服务地址（不含 `/v1`），如 `https://api.anthropic.com`。 |
@@ -365,7 +365,7 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 
 大多数变量只在启动时读取一次，修改后需要重启。以下两类也可在 **配置管理 → 系统设置** 中管理，保存在数据库中，保存后立即生效：
 
-- **模型服务**：启用后替代 `.env` 中同一协议的设置（`deepseek`、对应 `HEPHAESTUS_DEFAULT_LOCAL_MODEL_*` 的 `openai`，或 `anthropic`）。每种协议只能启用一个；启用另一个即完成切换，停用则恢复使用 `.env`。保存后先获取新服务的模型列表（每个服务最多等待 10 秒）再切换，此前的请求仍使用原服务，进行中的请求也在原服务上完成。`deepseek` 的地址不能以 `/v1` 结尾，且服务须支持 `/beta` 路径；若该服务不提供 `deepseek-flash`，须填写默认模型，用于内部调用（压缩、总结、Job 触发器生成）及未设置 `preferred_model` 的身份。`anthropic` 的地址同样不能以 `/v1` 结尾。记录中只保存密钥所在的**变量名**，须形如 `HEPHAESTUS_..._API_KEY` 并已在 `.env` 中设置；新增或更换密钥仍需重启。DeepSeek 网页搜索与抓取始终使用 `HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY`。
+- **模型服务**：启用后替代 `.env` 中同一协议的设置（`deepseek`、对应 `HEPHAESTUS_DEFAULT_LOCAL_MODEL_*` 的 `openai`，或 `anthropic`）。每种协议只能启用一个；启用另一个即完成切换，停用则恢复使用 `.env`。保存后先获取新服务的模型列表（每个服务最多等待 10 秒）再切换，此前的请求仍使用原服务，进行中的请求也在原服务上完成。`deepseek` 的地址留空（官方 API）或以 `/anthropic` 结尾时使用 Anthropic Messages API，否则使用 Chat Completions；因此填写 `https://api.deepseek.com` 即可在官方 API 上改用 Chat Completions。获取模型列表与继续生成被中断的回复始终使用去掉 `/anthropic` 的地址。地址不能以 `/v1` 结尾，且服务须支持 `/beta` 路径；若该服务不提供 `deepseek-flash`，须填写默认模型，用于内部调用（压缩、总结、Job 触发器生成）及未设置 `preferred_model` 的身份。`anthropic` 的地址同样不能以 `/v1` 结尾。记录中只保存密钥所在的**变量名**，须形如 `HEPHAESTUS_..._API_KEY` 并已在 `.env` 中设置；新增或更换密钥仍需重启。DeepSeek 网页搜索与抓取始终使用 `HEPHAESTUS_DEFAULT_DEEPSEEK_API_KEY`。
 - **Claude Code Profile**：由 settings 文件、默认模型与模型列表组成。新会话依次采用 `claude_code_run` 的 `profile` 参数、默认 Profile、下文的环境变量。会话始终使用创建时的 settings 文件与模型，重启后也不变，因此修改 Profile 只影响新会话；Profile 删除后，其会话无法继续。未使用 Profile 的会话跟随下文的环境变量：其中的 settings 文件变更后，会话也改用环境变量中的模型。
 
 可被上述设置覆盖的变量统一以 `HEPHAESTUS_DEFAULT_` 开头；有记录覆盖时，修改这些变量不会生效。其他变量不受系统设置影响。
@@ -424,11 +424,11 @@ Plugin 在模型调用与工具循环的生命周期中运行。`HEPHAESTUS_FIXE
 
 设置 `HEPHAESTUS_SHELL_BACKEND=ssh` 后，既有的 `shell` 工具会在远端执行，工具名称和参数不变。服务通过系统 `ssh` 命令并使用 `BatchMode=yes`；请在启动前通过 `~/.ssh/config` 或 SSH agent 配置认证、主机密钥、端口和 `ProxyJump`。
 
-对于名为 `default` 的 Project，本地文件工作区与远端 Shell 工作区是有意分离的：
+对于内置的 `default-workspace` Project，本地文件工作区与远端 Shell 工作区是有意分离的：
 
 ```text
-本地：<HEPHAESTUS_PROJECTS_ROOT>/default
-远端：<HEPHAESTUS_SHELL_SSH_PROJECTS_ROOT>/default
+本地：<HEPHAESTUS_PROJECTS_ROOT>/default-workspace
+远端：<HEPHAESTUS_SHELL_SSH_PROJECTS_ROOT>/default-workspace
 ```
 
 请在启用前创建并准备远端目录。SSH Shell 不同步本地 Project 文件、上传内容或 `AGENTS.md`；文件工具仍然访问本地 Project。相对 `working_directory` 相对于远端 Project，绝对路径代表远端绝对路径。默认仅允许当前远端 Project 与 `/tmp`；设置 `HEPHAESTUS_PROJECT_ACCESS_OVERRIDE=true` 才允许其他远端路径。

@@ -4,6 +4,7 @@ import (
 	"log"
 	"net/http"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/Cyvadra/ds4"
@@ -16,6 +17,9 @@ const warmupTimeout = 10 * time.Second
 
 // backends holds the settings of ds4's three provider slots.
 type backends struct {
+	// officialURL is the deepseek backend. It speaks the Anthropic Messages
+	// API when empty (DeepSeek's own) or ending in /anthropic, and Chat
+	// Completions otherwise.
 	officialURL, officialKey   string
 	localURL, localKey         string
 	anthropicURL, anthropicKey string
@@ -44,10 +48,14 @@ func (r route) chat(model string) *ds4.ChatBuilder {
 
 // build returns a ds4 client for b with this Client's transport and retries.
 func (c *Client) build(b backends) *ds4.Client {
+	official := ds4.ProtocolChat
+	if b.officialURL == "" || strings.HasSuffix(strings.TrimRight(b.officialURL, "/"), "/anthropic") {
+		official = ds4.ProtocolAnthropic
+	}
 	client := ds4.New(b.officialKey).
 		WithRetry(int(c.maxRetries.Load())).
 		WithHTTPClient(c.httpClient).
-		WithOfficialProtocol(ds4.ProtocolChat).
+		WithOfficialProtocol(official).
 		WithLocalProtocol(ds4.ProtocolChat).
 		WithAnthropicProtocol(ds4.ProtocolAnthropic).
 		WithLocalURL(b.localURL).

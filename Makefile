@@ -54,6 +54,6 @@ test-integration:
 
 # Regenerates docs/swagger from the @-annotations in internal/server and
 # cmd/hephaestus/main.go. Requires the swag CLI (go install
-# github.com/swaggo/swag/cmd/swag@latest).
+# github.com/swaggo/swag/cmd/swag@v1.16.6, the version CI uses).
 swagger:
 	swag init -g cmd/hephaestus/main.go -o docs/swagger --parseDependency --parseInternal

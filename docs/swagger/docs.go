@@ -1201,7 +1201,7 @@ const docTemplate = `{
                         "SessionCookie": []
                     }
                 ],
-                "description": "Creates a new Session from the named Concierge's current settings. auto_approve seeds the session's runtime authorization policy.",
+                "description": "Creates a new Session from the named Concierge's current settings. auto_approve seeds the session's authorization policy, which is saved with the session and survives restarts.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3795,7 +3795,7 @@ const docTemplate = `{
             ],
             "properties": {
                 "auto_approve": {
-                    "description": "AutoApprove seeds the session's authorization policy, so a client can\nstart a session in \"allow all\" mode instead of changing it afterwards.\nLike every other auto-approve change it belongs to the current runtime.",
+                    "description": "AutoApprove seeds the session's authorization policy, so a client can\nstart a session in \"allow all\" mode instead of changing it afterwards.\nLike every other auto-approve change it is saved with the session and\nsurvives restarts.",
                     "type": "boolean"
                 },
                 "concierge": {
